@@ -1,10 +1,9 @@
-"""Conversation state, wire format and context accounting."""
-
 from __future__ import annotations
 
 from manhattan.agent.conversation import Conversation, Message, ToolCall
 
-import pytest
+from pytest import raises
+
 
 
 def test_system_prompt_is_pinned():
@@ -19,6 +18,7 @@ def test_system_prompt_is_pinned():
     assert conversation.visible_messages() == ()
 
 
+
 def test_reset_can_replace_the_system_prompt():
     conversation = Conversation("old")
     conversation.add_user("hello")
@@ -27,6 +27,7 @@ def test_reset_can_replace_the_system_prompt():
 
     assert conversation.system_prompt == "new"
     assert conversation.messages[0].content == "new"
+
 
 
 def test_wire_format_matches_the_openai_shape():
@@ -47,15 +48,17 @@ def test_wire_format_matches_the_openai_shape():
     assert wire[3]["role"] == "tool"
 
 
+
 def test_parsed_arguments_rejects_non_objects():
     assert ToolCall("c", "n", '{"a": 1}').parsed_arguments() == {"a": 1}
     assert ToolCall("c", "n", "").parsed_arguments() == {}
 
-    with pytest.raises(ValueError):
+    with raises(ValueError):
         ToolCall("c", "n", "[1, 2]").parsed_arguments()
 
-    with pytest.raises(ValueError):
+    with raises(ValueError):
         ToolCall("c", "n", "{oops").parsed_arguments()
+
 
 
 def test_rollback_discards_everything_after_the_mark():
@@ -67,6 +70,7 @@ def test_rollback_discards_everything_after_the_mark():
     conversation.rollback(mark)
 
     assert [m.role for m in conversation.messages] == ["system"]
+
 
 
 def test_dangling_tool_calls_are_dropped():
@@ -81,11 +85,11 @@ def test_dangling_tool_calls_are_dropped():
     assert removed == 1
     assert [m.role for m in conversation.messages] == ["system", "user", "assistant"]
 
-    # Text the operator already saw is kept; the unanswered call is not.
     survivor = conversation.messages[-1]
     assert survivor.content == "Searching now."
     assert survivor.tool_calls == ()
     assert survivor.interrupted is True
+
 
 
 def test_partially_answered_tool_calls_keep_the_answered_half():
@@ -102,6 +106,7 @@ def test_partially_answered_tool_calls_keep_the_answered_half():
     assert [call.id for call in assistant.tool_calls] == ["c1"]
 
 
+
 def test_answered_tool_calls_are_untouched():
     conversation = Conversation("sys")
     call = ToolCall(id="c1", name="knowledge_search", arguments="{}")
@@ -110,6 +115,7 @@ def test_answered_tool_calls_are_untouched():
 
     assert conversation.drop_dangling_tool_calls() == 0
     assert len(conversation.messages) == 3
+
 
 
 def test_context_stats_breaks_usage_down_by_role():
@@ -131,6 +137,7 @@ def test_context_stats_breaks_usage_down_by_role():
     assert 0 < stats.percent < 100
 
 
+
 def test_server_usage_overrides_the_estimate():
     conversation = Conversation("sys")
     conversation.add_user("hi")
@@ -145,11 +152,13 @@ def test_server_usage_overrides_the_estimate():
     assert measured.ratio != estimated
 
 
+
 def test_ratio_is_clamped_to_one():
     conversation = Conversation("sys")
     conversation.last_prompt_tokens = 99_999
 
     assert conversation.stats(limit=1000, reserved_output=0).ratio == 1.0
+
 
 
 def test_transcript_is_json_safe():
@@ -164,6 +173,7 @@ def test_transcript_is_json_safe():
     assert entries[0]["role"] == "system"
     assert entries[2]["tool_calls"][0]["name"] == "knowledge_read"
     assert entries[3]["tool_call_id"] == "c1"
+
 
 
 def test_message_token_estimate_includes_overhead():

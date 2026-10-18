@@ -1,17 +1,15 @@
 """Agent-layer exceptions.
 
-These carry a short, user-facing ``message`` and an optional ``detail``
-string reserved for debug mode. The CLI never prints a traceback in normal
-mode; it prints ``message`` and, when ``/debug`` is on, ``detail``.
+``message`` is shown to the operator; ``detail`` only in debug mode.
 """
 
 from __future__ import annotations
 
 
-class ManhattanError(RuntimeError):
-    """Base class for recoverable agent errors."""
 
-    #: Short identifier used by the renderer and tests.
+
+
+class ManhattanError(RuntimeError):
     kind = "error"
 
     def __init__(self, message: str, detail: str | None = None) -> None:
@@ -20,21 +18,25 @@ class ManhattanError(RuntimeError):
         self.detail = detail
 
 
+
+
+
 class TransportError(ManhattanError):
     """llama-server is unreachable, timed out, or returned an HTTP error."""
 
     kind = "transport"
 
-
 class RequestRejected(ManhattanError):
-    """
-    llama-server is running but refused the request.
+    """llama-server is running but refused the request.
 
-    Distinct from :class:`TransportError` on purpose: telling the operator to
-    start a backend that is already running sends them the wrong way.
+    Kept apart from TransportError so the operator is not told to start a
+    backend that is already running.
     """
 
     kind = "rejected"
+
+
+
 
 
 class ContextOverflow(RequestRejected):
@@ -42,17 +44,13 @@ class ContextOverflow(RequestRejected):
 
     kind = "context"
 
-    def __init__(
-        self,
-        message: str,
-        detail: str | None = None,
-        *,
-        prompt_tokens: int | None = None,
-        context_size: int | None = None,
-    ) -> None:
+    def __init__(self, message: str, detail: str | None = None, *, prompt_tokens: int | None = None, context_size: int | None = None) -> None:
         super().__init__(message, detail)
         self.prompt_tokens = prompt_tokens
         self.context_size = context_size
+
+
+
 
 
 class ProtocolError(ManhattanError):
@@ -60,11 +58,13 @@ class ProtocolError(ManhattanError):
 
     kind = "protocol"
 
-
 class ToolError(ManhattanError):
     """A tool call could not be executed."""
 
     kind = "tool"
+
+
+
 
 
 class TurnCancelled(ManhattanError):

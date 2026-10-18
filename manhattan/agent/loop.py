@@ -1,22 +1,15 @@
-"""
-The Manhattan agent loop.
+"""The Manhattan agent loop.
 
-    user input
-        -> append user message
-        -> stream model response (conversation + authorized tool schemas)
-        -> if tool calls: execute, append results, loop
-        -> else: finish the turn
+    user input -> model -> tool calls? -> execute, append, repeat -> answer
 
-The loop is a generator of :mod:`manhattan.agent.events`. It performs no I/O
-beyond the transport and the tool dispatcher, and it knows nothing about
-terminals. A turn is transactional: if it fails or is cancelled, the
-conversation is left in a state the server will still accept.
+A generator of :mod:`manhattan.agent.events`. A turn is transactional: if it
+fails or is cancelled, the conversation stays in a state the server accepts.
 """
 
 from __future__ import annotations
 
-import json
-import time
+from json import dumps
+from time import perf_counter
 from dataclasses import dataclass
 from typing import Any, Generator, Iterator
 
@@ -43,22 +36,22 @@ from .prompts import FINAL_ROUND_INSTRUCTION, SYSTEM_PROMPT
 from .tools import ToolDispatcher, unauthorized_tool_result
 
 
-#: Slack left when sizing a tool result: the JSON framing around it, the
-#: assistant's tool-call message, and the token estimate's own error margin.
+#: Room kept for the JSON framing, the tool-call message and estimate error.
 TOOL_RESULT_HEADROOM_TOKENS = 512
 
-#: How GLM opens a tool call. On a round sent without tools llama-server has
-#: no parser for it, so the call arrives as answer text.
+#: How GLM opens a tool call. Without tools in the request, llama-server
+#: does not parse it and it would arrive as answer text.
 TOOL_CALL_MARKER = "<tool_call>"
 
 
-class ToolCallTextGuard:
-    """
-    Withholds tool-call markup the model writes as plain text.
 
-    Text is released as it streams, except a tail that could still be the
-    start of the marker. Once the marker appears, everything from it on is
-    dropped: it is a call nothing will run, not an answer.
+
+
+class ToolCallTextGuard:
+    """Withholds tool-call markup the model writes as plain text.
+
+    Text streams out except a tail that could still start the marker; from the
+    marker on, everything is dropped.
     """
 
     def __init__(self, marker: str = TOOL_CALL_MARKER) -> None:
@@ -93,10 +86,11 @@ class ToolCallTextGuard:
         return "" if self.tripped else held
 
 
+
+
+
 @dataclass
 class RoundResult:
-    """Outcome of a single model call."""
-
     text: str
     tool_calls: tuple[ToolCall, ...]
     finish_reason: str | None = None
@@ -104,18 +98,11 @@ class RoundResult:
     completion_tokens: int | None = None
 
 
-class Agent:
-    """Orchestrates the model and the authorized tools."""
 
-    def __init__(
-        self,
-        config: Config,
-        transport: ChatTransport,
-        tools: ToolDispatcher,
-        *,
-        system_prompt: str = SYSTEM_PROMPT,
-        conversation: Conversation | None = None,
-    ) -> None:
+
+
+class Agent:
+    def __init__(self, config: Config, transport: ChatTransport, tools: ToolDispatcher, *, system_prompt: str = SYSTEM_PROMPT, conversation: Conversation | None = None) -> None:
         self.config = config
         self.transport = transport
         self.tools = tools
@@ -124,52 +111,38 @@ class Agent:
         self.cancellation = Cancellation()
         self.turns = 0
 
-        # Text produced by the current model call, kept outside the round so
-        # an interrupted generation can still be recorded.
+        # Kept outside the round so an interrupted generation can be recorded.
         self._partial: list[str] = []
 
     # -- session control -------------------------------------------------
 
     def clear(self) -> None:
-        """Drop the conversation, keeping the system prompt."""
         self.conversation.clear()
         self.turns = 0
 
     def reset(self) -> None:
-        """Restore the initial system state."""
         self.conversation.reset(self.system_prompt)
         self.turns = 0
 
     def cancel(self) -> None:
-        """Request cancellation of the in-flight turn."""
         self.cancellation.cancel()
 
     def _context_budget_chars(self) -> int:
-        """
-        Characters a tool result may add before the window overflows.
+        """Characters a tool result may add before the context window overflows.
 
-        llama-server rejects the whole request once the prompt exceeds the
-        context size, so a couple of full-size documents can fail a turn
-        outright. Bounding each result by what is actually left turns that
-        into a shorter document instead of a dead turn.
+        llama-server rejects the whole request once the prompt is too long, so each
+        result is bounded by the room actually left.
         """
         stats = self.context_stats()
 
-        used = (
-            stats.last_prompt_tokens
-            if stats.last_prompt_tokens is not None
-            else stats.estimated_tokens
-        )
+        used = stats.last_prompt_tokens if stats.last_prompt_tokens is not None else stats.estimated_tokens
 
         remaining_tokens = stats.usable - used - TOOL_RESULT_HEADROOM_TOKENS
 
         return max(0, int(remaining_tokens * CHARS_PER_TOKEN))
 
     def context_stats(self) -> ContextStats:
-        return self.conversation.stats(
-            limit=self.config.model.context_tokens,
-            reserved_output=self.config.model.max_output_tokens,
-        )
+        return self.conversation.stats(limit=self.config.model.context_tokens, reserved_output=self.config.model.max_output_tokens)
 
     def server_info(self) -> ServerInfo:
         return self.transport.server_info()
@@ -177,12 +150,10 @@ class Agent:
     # -- the turn --------------------------------------------------------
 
     def run_turn(self, prompt: str) -> Iterator[AgentEvent]:
-        """
-        Run one user turn, yielding events as work happens.
+        """Run one user turn, yielding events.
 
-        The caller may stop consuming at any point (``break`` or generator
-        close); the ``finally`` block keeps the conversation consistent
-        either way.
+        The caller may stop consuming at any point; ``finally`` keeps the
+        conversation consistent either way.
         """
         prompt = prompt.strip()
 
@@ -192,14 +163,13 @@ class Agent:
         self.cancellation.reset()
         self._partial = []
 
-        # The workspace's write limit and write log are per turn.
         workspace = getattr(self.tools, "workspace", None)
 
         if workspace is not None:
             workspace.begin_turn()
 
         checkpoint = self.conversation.checkpoint()
-        started = time.perf_counter()
+        started = perf_counter()
         settled = False
 
         self.conversation.add_user(prompt)
@@ -212,32 +182,26 @@ class Agent:
             partial = "".join(self._partial).strip()
 
             if partial:
-                # Keep what the user already saw so the next turn is coherent.
                 self.conversation.add_assistant(partial, interrupted=True)
 
             settled = True
             yield TurnCancelledEvent(partial_text=partial)
         except ManhattanError as exc:
-            # A failed turn must not poison the conversation: the user
-            # message is rolled back too, so retrying is clean.
+            # The user message is rolled back too, so a retry starts clean.
             self.conversation.rollback(checkpoint)
             written = workspace.turn_writes if workspace is not None else []
 
             if written:
-                # Files already on disk outlive the rollback. Without a record
-                # the next turn would work from the old content.
+                # Files already written outlive the rollback; keep a record of them.
                 self.conversation.add_user(prompt)
                 self.conversation.add_assistant(
-                    f"(This turn failed before finishing: {exc.message} "
-                    f"These files were already saved: {', '.join(written)}.)",
-                    interrupted=True,
+                    f"(This turn failed before finishing: {exc.message} These files were already saved: {', '.join(written)}.)", interrupted=True
                 )
 
             settled = True
             yield AgentError(message=exc.message, kind=exc.kind, detail=exc.detail)
         finally:
             if not settled:
-                # The consumer abandoned the turn mid-stream.
                 self.cancellation.cancel()
 
             self.conversation.drop_dangling_tool_calls()
@@ -250,8 +214,7 @@ class Agent:
         prompt_tokens: int | None = None
         completion_tokens: int | None = None
 
-        # Rounds 0..max_rounds-1 may use tools; the final round never can,
-        # which bounds the loop while still producing a real answer.
+        # The final round never offers tools, which bounds the loop.
         for round_index in range(max_rounds + 1):
             allow_tools = bool(specs) and round_index < max_rounds
 
@@ -270,35 +233,24 @@ class Agent:
 
             if not result.tool_calls:
                 self.conversation.add_assistant(result.text)
-                yield AssistantFinished(
-                    text=result.text,
-                    finish_reason=result.finish_reason,
-                    round_index=round_index,
-                )
+                yield AssistantFinished(text=result.text, finish_reason=result.finish_reason, round_index=round_index)
                 self.turns += 1
 
                 yield TurnFinished(
                     text=result.text,
                     rounds=round_index + 1,
                     tool_calls=tool_calls_made,
-                    elapsed=time.perf_counter() - started,
+                    elapsed=perf_counter() - started,
                     prompt_tokens=prompt_tokens,
                     completion_tokens=completion_tokens,
                 )
                 return
 
             if result.text:
-                # Preamble text before a tool call has already been rendered.
-                yield AssistantFinished(
-                    text=result.text,
-                    finish_reason=result.finish_reason,
-                    round_index=round_index,
-                )
+                # Preamble before a tool call has already been rendered.
+                yield AssistantFinished(text=result.text, finish_reason=result.finish_reason, round_index=round_index)
 
-            self.conversation.add_assistant(
-                result.text or None,
-                tool_calls=result.tool_calls,
-            )
+            self.conversation.add_assistant(result.text or None, tool_calls=result.tool_calls)
 
             for call in result.tool_calls:
                 self.cancellation.raise_if_cancelled()
@@ -306,21 +258,12 @@ class Agent:
                 yield from self._run_tool(call)
 
             if round_index + 1 == max_rounds:
-                yield AgentNotice(
-                    "Tool budget reached; answering with what has been gathered."
-                )
+                yield AgentNotice("Tool budget reached; answering with what has been gathered.")
 
-        # Unreachable: the final round runs with tools disabled and therefore
-        # always returns above. Kept as a guard against future edits.
+        # Unreachable: the final round has no tools and always returns above.
         raise TransportError("The model kept requesting tools after they were disabled.")
 
-    def _stream_round(
-        self,
-        specs: list[dict[str, Any]],
-        *,
-        allow_tools: bool,
-    ) -> Generator[AgentEvent, None, RoundResult]:
-        """Stream one model call, yielding events and returning its result."""
+    def _stream_round(self, specs: list[dict[str, Any]], *, allow_tools: bool) -> Generator[AgentEvent, None, RoundResult]:
         assembler = ToolCallAssembler()
         self._partial = []
         reasoning_chars = 0
@@ -329,26 +272,19 @@ class Agent:
         completion_tokens: int | None = None
 
         messages = self.conversation.wire()
-        # Tools exist but this round runs without them: tell the model so,
-        # and keep any call it writes anyway out of the answer.
+        # Tools exist but this round runs without them.
         tools_withheld = bool(specs) and not allow_tools
         guard = ToolCallTextGuard() if tools_withheld else None
 
         if tools_withheld:
             messages.append({"role": "system", "content": FINAL_ROUND_INSTRUCTION})
 
-        stream = self.transport.stream_chat(
-            messages,
-            specs if allow_tools else None,
-            cancellation=self.cancellation,
-            allow_tools=allow_tools,
-        )
+        stream = self.transport.stream_chat(messages, specs if allow_tools else None, cancellation=self.cancellation, allow_tools=allow_tools)
 
         for delta in stream:
             self.cancellation.raise_if_cancelled()
 
             if delta.reasoning:
-                # Never surfaced as text -- only the fact that it is happening.
                 reasoning_chars += len(delta.reasoning)
                 yield AssistantThinking(chars=reasoning_chars)
 
@@ -369,9 +305,7 @@ class Agent:
                 prompt_tokens = value if isinstance(value, int) else prompt_tokens
 
                 value = delta.usage.get("completion_tokens")
-                completion_tokens = (
-                    value if isinstance(value, int) else completion_tokens
-                )
+                completion_tokens = value if isinstance(value, int) else completion_tokens
 
         if guard is not None:
             tail = guard.flush()
@@ -381,10 +315,7 @@ class Agent:
                 yield AssistantToken(text=tail)
 
             if guard.tripped:
-                yield AgentNotice(
-                    "The model tried to call a tool after tools were switched "
-                    "off; that call was not run."
-                )
+                yield AgentNotice("The model tried to call a tool after tools were switched off; that call was not run.")
 
         return RoundResult(
             text="".join(self._partial).strip(),
@@ -395,57 +326,25 @@ class Agent:
         )
 
     def _run_tool(self, call: ToolCall) -> Iterator[AgentEvent]:
-        """Execute one tool call and append its result to the conversation."""
-        # Against what this session actually offers, not the global set: a
-        # tool that exists but is switched off must still be refused.
+        # Checked against this session's tools: a disabled tool is refused too.
         if call.name not in self.tools.names:
-            # The model invented a capability. Say so clearly and continue
-            # rather than failing the turn.
-            yield ToolStarted(
-                call_id=call.id,
-                name=call.name,
-                title=call.name,
-            )
-            self.conversation.add_tool_result(
-                call, unauthorized_tool_result(call.name, self.tools.names)
-            )
-            yield ToolFailed(
-                call_id=call.id,
-                name=call.name,
-                error=f"{call.name} is not an available tool.",
-            )
+            # An invented capability is reported to the model; the turn continues.
+            yield ToolStarted(call_id=call.id, name=call.name, title=call.name)
+            self.conversation.add_tool_result(call, unauthorized_tool_result(call.name, self.tools.names))
+            yield ToolFailed(call_id=call.id, name=call.name, error=f"{call.name} is not an available tool.")
             return
 
         try:
             arguments = call.parsed_arguments()
         except ValueError as exc:
             presentation = self.tools.describe_call(call.name, {})
-            yield ToolStarted(
-                call_id=call.id,
-                name=call.name,
-                title=presentation.title,
-                details=presentation.details,
-            )
-            self.conversation.add_tool_result(
-                call,
-                json.dumps({"error": str(exc)}, ensure_ascii=False),
-            )
-            yield ToolFailed(
-                call_id=call.id,
-                name=call.name,
-                error="Malformed tool arguments.",
-                detail=call.arguments[:400],
-            )
+            yield ToolStarted(call_id=call.id, name=call.name, title=presentation.title, details=presentation.details)
+            self.conversation.add_tool_result(call, dumps({"error": str(exc)}, ensure_ascii=False))
+            yield ToolFailed(call_id=call.id, name=call.name, error="Malformed tool arguments.", detail=call.arguments[:400])
             return
 
         presentation = self.tools.describe_call(call.name, arguments)
-        yield ToolStarted(
-            call_id=call.id,
-            name=call.name,
-            title=presentation.title,
-            details=presentation.details,
-            arguments=arguments,
-        )
+        yield ToolStarted(call_id=call.id, name=call.name, title=presentation.title, details=presentation.details, arguments=arguments)
 
         outcome = self.tools.invoke(call, arguments, self._context_budget_chars())
         self.conversation.add_tool_result(call, outcome.content)
@@ -461,10 +360,4 @@ class Agent:
                 raw=outcome.content,
             )
         else:
-            yield ToolFailed(
-                call_id=call.id,
-                name=call.name,
-                error=outcome.error or "Tool failed.",
-                duration_ms=outcome.duration_ms,
-                detail=outcome.detail,
-            )
+            yield ToolFailed(call_id=call.id, name=call.name, error=outcome.error or "Tool failed.", duration_ms=outcome.duration_ms, detail=outcome.detail)

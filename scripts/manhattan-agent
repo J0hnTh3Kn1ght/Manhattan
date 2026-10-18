@@ -1,13 +1,8 @@
 #!/bin/sh
-# Manhattan-AI terminal agent launcher.
-#
-# Prefers the project virtualenv (which holds prompt_toolkit and rich) and
-# falls back to the system interpreter so the CLI still reports a useful
-# error instead of failing to start.
+# Manhattan-AI terminal agent launcher. Uses the project .venv when present.
 set -eu
 
-# Resolve symlinks so the launcher still finds the project when it is linked
-# into ~/.local/bin, the way ai-start and ai-stop are.
+# Resolve symlinks: the launcher is usually linked into ~/.local/bin.
 SELF="$0"
 
 if command -v readlink >/dev/null 2>&1; then

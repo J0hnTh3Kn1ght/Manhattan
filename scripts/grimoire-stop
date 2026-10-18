@@ -1,9 +1,6 @@
 #!/bin/sh
-# Stop the local Grimoire knowledge server.
-#
-# Only stops an instance started by grimoire-start: the pid file is the
-# record of ownership. A server you started by hand in another terminal is
-# left alone and reported, rather than hunted down by name.
+# Stop the Grimoire server started by grimoire-start. The pid file records
+# ownership; an instance started by hand is reported, not killed.
 set -eu
 
 SELF="$0"
@@ -18,10 +15,14 @@ ROOT="$(CDPATH='' cd -- "$(dirname -- "$SELF")/.." && pwd)"
 
 PID_FILE="$ROOT/logs/grimoire.pid"
 
+
+
 usage() {
     printf 'Usage: grimoire-stop\n\n'
     printf 'Stops the server started by grimoire-start.\n'
 }
+
+
 
 case "${1:-}" in
     -h | --help)
@@ -48,9 +49,8 @@ fi
 
 pid="$(cat "$PID_FILE" 2>/dev/null || true)"
 
-# A pid file surviving a crash can name a recycled pid, and a truncated one
-# can name something like -1, which kill would read as a process *group*.
-# Signal only a positive integer that still looks like our server.
+# A stale pid file can name a recycled pid, or -1, which kill reads as a
+# process group. Signal only a positive pid that still looks like our server.
 case "$pid" in
     "" | *[!0-9]*)
         rm -f "$PID_FILE"
@@ -62,9 +62,8 @@ case "$pid" in
 esac
 
 if [ -r "/proc/$pid/cmdline" ]; then
-    # Match an argument whose basename is exactly "grimoire", not merely a
-    # command line that mentions the word: a shell running this very script
-    # would pass that looser test and be killed.
+    # An argument whose basename is exactly "grimoire": a looser match would
+    # also hit a shell running this script.
     looks_right=0
 
     for argument in $(tr '\0' '\n' <"/proc/$pid/cmdline" 2>/dev/null | head -n 3); do
@@ -96,7 +95,6 @@ mh_step "Stopping pid $pid..."
 
 kill "$pid" 2>/dev/null || true
 
-# Give it a moment to shut down cleanly before insisting.
 waited=0
 
 while [ "$waited" -lt 10 ]; do

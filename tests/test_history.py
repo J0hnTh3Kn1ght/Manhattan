@@ -1,9 +1,7 @@
-"""Input history and opt-in session persistence."""
-
 from __future__ import annotations
 
-import json
-import stat
+from json import loads
+from stat import S_IMODE
 
 from prompt_toolkit.history import FileHistory, InMemoryHistory
 
@@ -11,10 +9,12 @@ from manhattan.agent.conversation import Conversation, ToolCall
 from manhattan.cli.history import SessionStore, create_input_history
 
 
+
 def test_input_history_is_memory_only_by_default(config):
     history = create_input_history(config.history)
 
     assert isinstance(history, InMemoryHistory)
+
 
 
 def test_input_history_is_persisted_only_when_enabled(config, tmp_path):
@@ -26,8 +26,9 @@ def test_input_history_is_persisted_only_when_enabled(config, tmp_path):
     assert isinstance(history, FileHistory)
     assert config.history.input_history_file.exists()
 
-    mode = stat.S_IMODE(config.history.input_history_file.stat().st_mode)
+    mode = S_IMODE(config.history.input_history_file.stat().st_mode)
     assert mode == 0o600
+
 
 
 def test_unwritable_state_directory_falls_back_to_memory(config, tmp_path):
@@ -40,6 +41,7 @@ def test_unwritable_state_directory_falls_back_to_memory(config, tmp_path):
     assert isinstance(create_input_history(config.history), InMemoryHistory)
 
 
+
 def test_sessions_are_not_written_when_disabled(config, tmp_path):
     config.history.state_dir = tmp_path
     conversation = Conversation("sys")
@@ -49,6 +51,7 @@ def test_sessions_are_not_written_when_disabled(config, tmp_path):
 
     assert store.save(conversation) is None
     assert not config.history.session_dir.exists()
+
 
 
 def test_enabled_sessions_are_written_locally_and_privately(config, tmp_path):
@@ -65,11 +68,12 @@ def test_enabled_sessions_are_written_locally_and_privately(config, tmp_path):
 
     assert record is not None
     assert record.messages == 3
-    assert stat.S_IMODE(record.path.stat().st_mode) == 0o600
+    assert S_IMODE(record.path.stat().st_mode) == 0o600
 
-    payload = json.loads(record.path.read_text(encoding="utf-8"))
+    payload = loads(record.path.read_text(encoding="utf-8"))
     assert payload["messages"][1]["content"] == "question"
     assert payload["messages"][2]["tool_calls"][0]["name"] == "knowledge_search"
+
 
 
 def test_empty_conversations_are_not_written(config, tmp_path):
@@ -79,13 +83,9 @@ def test_empty_conversations_are_not_written(config, tmp_path):
     assert SessionStore(config.history).save(Conversation("sys")) is None
 
 
-def test_transcripts_are_never_briefly_world_readable(config, tmp_path, monkeypatch):
-    """
-    The file must be created 0600, not chmod'd afterwards.
 
-    Writing first left the conversation readable by other local users for
-    the duration of the write, and permanently if the chmod failed.
-    """
+def test_transcripts_are_never_briefly_world_readable(config, tmp_path, monkeypatch):
+    """Created 0600, never chmod'd afterwards."""
     config.history.state_dir = tmp_path
     config.history.persist_session = True
 
@@ -96,8 +96,8 @@ def test_transcripts_are_never_briefly_world_readable(config, tmp_path, monkeypa
     real_write = __import__("pathlib").Path.write_text
 
     def spy(self, *args, **kwargs):
-        # Capture the mode the file already has at the moment of writing.
-        modes.append(stat.S_IMODE(self.stat().st_mode))
+        # The mode the file has at the moment of writing.
+        modes.append(S_IMODE(self.stat().st_mode))
         return real_write(self, *args, **kwargs)
 
     monkeypatch.setattr(__import__("pathlib").Path, "write_text", spy)

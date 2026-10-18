@@ -1,15 +1,7 @@
-"""
-Input layer.
+"""Prompt policy on top of prompt_toolkit.
 
-prompt_toolkit owns line editing, history recall, completion and paste
-handling -- none of that is reimplemented here. This module supplies the
-Manhattan-specific policy on top of it:
-
-* Enter sends; Alt+Enter (or Ctrl+J) inserts a newline;
-* a line ending in ``\\`` continues onto the next line;
-* an unterminated fenced code block keeps the prompt open, so pasting code
-  does not fire off half a message;
-* Tab completes slash commands and their arguments.
+Enter sends; Alt+Enter or Ctrl+J inserts a newline; a trailing backslash
+continues the line; an open code fence keeps the prompt open.
 """
 
 from __future__ import annotations
@@ -30,9 +22,7 @@ from prompt_toolkit.styles import Style
 from ..config import Config
 from .commands import CommandRegistry
 
-# Mirrors manhattan.cli.render.MANHATTAN_THEME: DeepSkyBlue1 for identity,
-# SteelBlue1 for selection. prompt_toolkit degrades these to the nearest ANSI
-# colour on terminals with a smaller palette.
+# Same colours as manhattan.cli.render.MANHATTAN_THEME.
 PROMPT_STYLE = Style.from_dict(
     {
         "prompt": "bold #00afff",
@@ -47,8 +37,8 @@ PROMPT_STYLE = Style.from_dict(
 )
 
 
+
 def _open_fence(text: str) -> bool:
-    """True when ``text`` contains an unterminated fenced code block."""
     fence: str | None = None
 
     for line in text.splitlines():
@@ -67,8 +57,9 @@ def _open_fence(text: str) -> bool:
     return fence is not None
 
 
+
 def wants_more_input(text: str) -> bool:
-    """Decide whether Enter should insert a newline instead of sending."""
+    """Whether Enter should insert a newline instead of sending."""
     if not text.strip():
         return False
 
@@ -78,17 +69,14 @@ def wants_more_input(text: str) -> bool:
     return _open_fence(text)
 
 
-class CommandCompleter(Completer):
-    """Completes slash commands and their arguments."""
 
+
+
+class CommandCompleter(Completer):
     def __init__(self, registry: CommandRegistry) -> None:
         self.registry = registry
 
-    def get_completions(
-        self,
-        document: Document,
-        complete_event: object,
-    ) -> Iterable[Completion]:
+    def get_completions(self, document: Document, complete_event: object) -> Iterable[Completion]:
         text = document.text_before_cursor
 
         # Only the first line can start a command.
@@ -110,18 +98,14 @@ class CommandCompleter(Completer):
             current = ""
 
         for candidate, description in candidates:
-            yield Completion(
-                candidate,
-                start_position=-len(current),
-                display=candidate,
-                display_meta=description or None,
-            )
+            yield Completion(candidate, start_position=-len(current), display=candidate, display_meta=description or None)
+
+
+
 
 
 @dataclass
 class InputResult:
-    """One submitted line, or a control outcome."""
-
     text: str = ""
     eof: bool = False
     interrupted: bool = False
@@ -131,20 +115,14 @@ class InputResult:
         return bool(self.text.strip()) and not (self.eof or self.interrupted)
 
 
-class InputSession:
-    """The Manhattan prompt."""
 
-    def __init__(
-        self,
-        config: Config,
-        registry: CommandRegistry,
-        history: History,
-        *,
-        context_hint: Callable[[], str] | None = None,
-    ) -> None:
+
+
+class InputSession:
+    def __init__(self, config: Config, registry: CommandRegistry, history: History, *, context_hint: Callable[[], str] | None = None) -> None:
         self.config = config
         self.registry = registry
-        #: Returns a short right-hand status string, or "" to show nothing.
+        #: Short right-hand status string, or "" for none.
         self.context_hint = context_hint
 
         self.session: PromptSession[str] = PromptSession(
@@ -171,7 +149,7 @@ class InputSession:
         def _(event) -> None:
             buffer = event.current_buffer
 
-            # Let Enter accept a completion rather than send the line.
+            # Enter accepts a completion rather than sending the line.
             if buffer.complete_state and buffer.complete_state.current_completion:
                 buffer.apply_completion(buffer.complete_state.current_completion)
                 return
@@ -214,7 +192,7 @@ class InputSession:
 
         try:
             hint = self.context_hint()
-        except Exception:  # noqa: BLE001 - a status hint must never break input
+        except Exception:  # noqa: BLE001
             return FormattedText([])
 
         if not hint:
@@ -225,17 +203,9 @@ class InputSession:
     # -- reading -------------------------------------------------------------
 
     def read(self) -> InputResult:
-        """
-        Read one prompt.
-
-        Never raises for the ordinary control keys: Ctrl+C and Ctrl+D are
-        returned as flags so the app can apply its own policy.
-        """
+        """Read one prompt. Ctrl+C and Ctrl+D come back as flags, never as exceptions."""
         try:
-            text = self.session.prompt(
-                FormattedText([("class:prompt", "\nYou"), ("", "> ")]),
-                rprompt=self._rprompt,
-            )
+            text = self.session.prompt(FormattedText([("class:prompt", "\nYou"), ("", "> ")]), rprompt=self._rprompt)
         except KeyboardInterrupt:
             return InputResult(interrupted=True)
         except EOFError:
@@ -245,7 +215,6 @@ class InputSession:
 
     @staticmethod
     def _normalize(text: str) -> str:
-        """Join backslash continuations and trim trailing whitespace."""
         lines = text.split("\n")
         joined: list[str] = []
 

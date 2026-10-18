@@ -1,23 +1,13 @@
-"""
-Manhattan agent core.
+"""Manhattan agent core: conversation, model transport, tools and the loop.
 
-Front-end independent: this package contains the conversation state, the
-model transport, authorized tool dispatch and the orchestration loop. It
-never imports terminal code, so an editor bridge or IPC service can reuse it
-unchanged.
+Front-end independent; it never imports terminal code.
 """
 
 from __future__ import annotations
 
 from .cancellation import Cancellation
 from .conversation import ContextStats, Conversation, Message, ToolCall
-from .errors import (
-    ManhattanError,
-    ProtocolError,
-    ToolError,
-    TransportError,
-    TurnCancelled,
-)
+from .errors import ManhattanError, ProtocolError, ToolError, TransportError, TurnCancelled
 from .loop import Agent
 from .model import ChatTransport, LlamaServerClient, ServerInfo, StreamDelta
 from .prompts import SYSTEM_PROMPT, build_system_prompt

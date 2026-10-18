@@ -1,14 +1,7 @@
-"""
-Manhattan-AI terminal agent.
+"""Manhattan-AI terminal agent.
 
-Layering (strictly one-directional):
-
-    manhattan.cli      ->  manhattan.agent  ->  knowledge.gateway
-    (terminal I/O)         (orchestration)      (security boundary)
-
-``manhattan.agent`` never imports from ``manhattan.cli``. The agent core is
-therefore reusable by any future front-end (editor bridge, IPC service)
-without dragging terminal code along.
+Layering is one-way: manhattan.cli -> manhattan.agent -> knowledge.gateway.
+The agent core never imports terminal code.
 """
 
 from __future__ import annotations

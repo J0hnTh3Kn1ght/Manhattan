@@ -1,45 +1,24 @@
-"""
-The writable workspace.
+"""The writable workspace.
 
-Manhattan's only route to modifying disk, and deliberately a narrow one:
+Writes are confined to ``projects/<project>/``, refuse symlinks, ``.git``,
+secrets and binaries, go through an :class:`ApprovalPolicy`, and keep the
+previous version. Nothing here executes anything.
 
-* writes are confined to ``projects/<project>/`` and cannot escape it;
-* symlinks are refused, so no link can redirect a write out of the tree;
-* ``.git`` and friends are never entered, so the agent cannot author a hook
-  that runs *unprompted* on the operator's next ordinary git command;
-* secrets and binaries are refused by name and by suffix;
-* every write is proposed to an :class:`ApprovalPolicy` first;
-* the previous content is kept, so any change can be undone.
-
-What this does and does not guarantee, stated plainly:
-
-The agent cannot execute anything. It has no shell, and nothing in this
-module runs a subprocess.
-
-It *can* author files the operator may later run themselves -- a shell
-script, a Makefile, a Python module. That is the point of a coding bridge,
-and no allowlist can separate "code you asked for" from "code you did not"
-by file type. What separates them is the approval step: the operator reads
-the diff before it lands. The ``.git`` exclusion is narrower and different
-in kind -- it covers the case where *no one* looks again, because the file
-runs on a command the operator thinks is unrelated.
+``.git`` is excluded because its hooks run on later, unrelated commands that
+no one reviews; other code the operator may run is covered by the diff.
 """
 
 from __future__ import annotations
 
-import os
-import stat
-import tempfile
-import time
+from os import fchmod, fdopen, fsync, replace, umask
+from stat import S_IMODE
+from tempfile import mkstemp
+from time import strftime, time_ns
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from pathguard import (
-    resolve_within,
-    validate_relative_path,
-    validate_segment_name,
-)
+from pathguard import resolve_within, validate_relative_path, validate_segment_name
 
 from .approval import ApprovalPolicy, DenyAll, WriteRequest
 from .config import (
@@ -58,16 +37,18 @@ from .config import (
 from .errors import WorkspaceRefused, WriteDenied
 
 
+
 def _current_umask() -> int:
-    mask = os.umask(0)
-    os.umask(mask)
+    mask = umask(0)
+    umask(mask)
     return mask
+
+
+
 
 
 @dataclass(frozen=True)
 class WriteResult:
-    """What a completed write did."""
-
     project: str
     path: str
     created: bool
@@ -75,25 +56,16 @@ class WriteResult:
     backup: Path | None
 
 
-def _validate_project(project: str) -> str:
-    """
-    Validate a project name.
 
-    Does not strip, unlike the knowledge side: a name is either exactly a
-    directory in the workspace or it is not one. Accepting " demo " and
-    resolving it to "demo" let the listing advertise names that then failed
-    to open.
-    """
-    return validate_segment_name(
-        project,
-        label="project name",
-        strip=False,
-        allow_leading_dot=False,
-    )
+
+
+def _validate_project(project: str) -> str:
+    """Validate a project name without stripping: it must be exactly a directory."""
+    return validate_segment_name(project, label="project name", strip=False, allow_leading_dot=False)
+
 
 
 def _is_permitted(relative: Path) -> bool:
-    """True when the path is one the agent may see and write. Never raises."""
     try:
         _check_writable_name(relative)
     except WorkspaceRefused:
@@ -102,13 +74,11 @@ def _is_permitted(relative: Path) -> bool:
     return True
 
 
+
 def _check_writable_name(relative: Path) -> None:
-    """Refuse paths that are secrets, binaries, or executed by other tools."""
     for part in relative.parts[:-1]:
         if part in FORBIDDEN_DIRS or part.startswith("."):
-            raise WorkspaceRefused(
-                f"Writes are not allowed inside {part}/."
-            )
+            raise WorkspaceRefused(f"Writes are not allowed inside {part}/.")
 
     name = relative.name
 
@@ -124,23 +94,16 @@ def _check_writable_name(relative: Path) -> None:
         return
 
     if suffix not in WRITABLE_EXTENSIONS:
-        raise WorkspaceRefused(
-            "Not a writable file type. The agent writes ordinary project "
-            "text: source, config, and documentation."
-        )
+        raise WorkspaceRefused("Not a writable file type. The agent writes ordinary project text: source, config, and documentation.")
+
+
+
 
 
 class Workspace:
-    """Read and write the operator's projects, under approval."""
-
-    def __init__(
-        self,
-        root: Path | None = None,
-        approval: ApprovalPolicy | None = None,
-    ) -> None:
+    def __init__(self, root: Path | None = None, approval: ApprovalPolicy | None = None) -> None:
         self.root = (root or WORKSPACE_DIR).resolve()
-        #: Refusing by default matters: a front-end that forgets to supply a
-        #: policy gets no writes, rather than unreviewed ones.
+        #: Default deny: a front-end without a policy gets no writes.
         self.approval: ApprovalPolicy = approval or DenyAll()
         #: ``project/path`` of every file saved this turn, in order.
         self.turn_writes: list[str] = []
@@ -200,7 +163,6 @@ class Workspace:
     # ------------------------------------------------------------------
 
     def list_files(self, project: str) -> list[dict[str, Any]]:
-        """List the files in a project, skipping what cannot be written."""
         root = self._project_root(project)
         entries: list[dict[str, Any]] = []
         stack = [root]
@@ -226,8 +188,7 @@ class Workspace:
 
                 relative = child.relative_to(root)
 
-                # Listing a file the agent may never touch only tells it the
-                # secret exists and invites a read it cannot have.
+                # A file the agent may never touch is not even listed.
                 if not _is_permitted(relative):
                     continue
 
@@ -236,12 +197,7 @@ class Workspace:
                 except OSError:
                     continue
 
-                entries.append(
-                    {
-                        "path": relative.as_posix(),
-                        "bytes": size,
-                    }
-                )
+                entries.append({"path": relative.as_posix(), "bytes": size})
 
                 if len(entries) >= MAX_LIST_ENTRIES:
                     break
@@ -254,29 +210,19 @@ class Workspace:
     # ------------------------------------------------------------------
 
     def read(self, project: str, path: str) -> str:
-        """
-        Read a project file.
-
-        Reading is bounded by the same rules as writing: the agent should
-        not be able to use the workspace to pull secrets out of a project
-        either.
-        """
+        """Read a project file under the same name rules as writing."""
         _, _, candidate = self._locate(project, path, must_exist=True)
 
         if not candidate.is_file():
             raise WorkspaceRefused(f"Not a file: {project}/{path}")
 
         if candidate.stat().st_size > MAX_READ_BYTES:
-            raise WorkspaceRefused(
-                f"File exceeds the maximum readable size ({MAX_READ_BYTES} bytes)."
-            )
+            raise WorkspaceRefused(f"File exceeds the maximum readable size ({MAX_READ_BYTES} bytes).")
 
         try:
             return candidate.read_text(encoding="utf-8")
         except UnicodeDecodeError as exc:
-            raise WorkspaceRefused(
-                f"Not a UTF-8 text file: {project}/{path}"
-            ) from exc
+            raise WorkspaceRefused(f"Not a UTF-8 text file: {project}/{path}") from exc
         except OSError as exc:
             raise WorkspaceRefused(f"Unable to read {project}/{path}") from exc
 
@@ -284,51 +230,28 @@ class Workspace:
     # Writing
     # ------------------------------------------------------------------
 
-    def _locate(
-        self, project: str, path: str, *, must_exist: bool
-    ) -> tuple[str, str, Path]:
-        """
-        Validate once and resolve: ``(project, relative path, real path)``.
-
-        The name rules run before the filesystem is touched, so a refused
-        name is refused whether or not the file exists.
-        """
+    def _locate(self, project: str, path: str, *, must_exist: bool) -> tuple[str, str, Path]:
+        """Validate once and resolve to ``(project, relative path, real path)``."""
         root = self._project_root(project)
         relative = validate_relative_path(path)
         _check_writable_name(Path(*relative.parts))
 
-        candidate = resolve_within(
-            root,
-            str(relative),
-            must_exist=must_exist,
-            error=WorkspaceRefused,
-        )
+        candidate = resolve_within(root, str(relative), must_exist=must_exist, error=WorkspaceRefused)
 
         return root.name, str(relative), candidate
 
     def propose(self, project: str, path: str, content: str) -> WriteRequest:
-        """Build the request an approval policy will judge. Writes nothing."""
         return self._prepare(project, path, content)[0]
 
-    def _prepare(
-        self, project: str, path: str, content: str
-    ) -> tuple[WriteRequest, Path]:
-        """
-        Resolve once and build the request.
-
-        Resolution is not repeated after approval: re-reading the file then
-        could write content that differs from the diff that was approved.
-        """
+    def _prepare(self, project: str, path: str, content: str) -> tuple[WriteRequest, Path]:
+        """Resolve once and build the request; never repeated after approval."""
         if not isinstance(content, str):
             raise ValueError("content must be a string.")
 
         encoded = content.encode("utf-8")
 
         if len(encoded) > MAX_WRITE_BYTES:
-            raise WorkspaceRefused(
-                f"Content exceeds the maximum writable size "
-                f"({MAX_WRITE_BYTES} bytes)."
-            )
+            raise WorkspaceRefused(f"Content exceeds the maximum writable size ({MAX_WRITE_BYTES} bytes).")
 
         project, path, candidate = self._locate(project, path, must_exist=False)
 
@@ -342,32 +265,14 @@ class Workspace:
                 previous = candidate.read_text(encoding="utf-8")
             except (UnicodeDecodeError, OSError):
                 # An unreadable existing file would make the diff a lie.
-                raise WorkspaceRefused(
-                    f"{project}/{path} exists but is not readable UTF-8 text; "
-                    "refusing to overwrite it."
-                ) from None
+                raise WorkspaceRefused(f"{project}/{path} exists but is not readable UTF-8 text; refusing to overwrite it.") from None
 
-        return (
-            WriteRequest(
-                project=project,
-                path=path,
-                content=content,
-                previous=previous,
-            ),
-            candidate,
-        )
+        return (WriteRequest(project=project, path=path, content=content, previous=previous), candidate)
 
     def write(self, project: str, path: str, content: str) -> WriteResult:
-        """
-        Propose a write and perform it if the policy approves.
-
-        Raises :class:`WriteDenied` when the operator declines, so the agent
-        can tell the model plainly rather than silently doing nothing.
-        """
+        """Propose a write and perform it if approved; raises :class:`WriteDenied` otherwise."""
         if len(self.turn_writes) >= MAX_WRITES_PER_TURN:
-            raise WorkspaceRefused(
-                f"Write limit for this turn reached ({MAX_WRITES_PER_TURN})."
-            )
+            raise WorkspaceRefused(f"Write limit for this turn reached ({MAX_WRITES_PER_TURN}).")
 
         request, candidate = self._prepare(project, path, content)
         decision = self.approval.review(request)
@@ -375,20 +280,14 @@ class Workspace:
         if not decision.approved:
             raise WriteDenied(decision.reason or "Declined by the operator.")
 
-        # The operator approved a specific diff. If the file changed while
-        # they were reading it, that diff no longer describes this write.
+        # The approved diff no longer describes the write if the file changed meanwhile.
         try:
-            current = (
-                candidate.read_text(encoding="utf-8") if candidate.is_file() else None
-            )
+            current = candidate.read_text(encoding="utf-8") if candidate.is_file() else None
         except (UnicodeDecodeError, OSError):
             current = ""  # unreadable now: certainly not what was approved
 
         if current != request.previous:
-            raise WorkspaceRefused(
-                f"{request.project}/{request.path} changed while the diff was "
-                "under review; nothing was written. Read it again."
-            )
+            raise WorkspaceRefused(f"{request.project}/{request.path} changed while the diff was under review; nothing was written. Read it again.")
 
         backup = self._backup(request, candidate)
         candidate.parent.mkdir(parents=True, exist_ok=True)
@@ -396,72 +295,43 @@ class Workspace:
 
         self.turn_writes.append(f"{request.project}/{request.path}")
 
-        return WriteResult(
-            project=request.project,
-            path=request.path,
-            created=request.is_new,
-            bytes_written=request.byte_count,
-            backup=backup,
-        )
+        return WriteResult(project=request.project, path=request.path, created=request.is_new, bytes_written=request.byte_count, backup=backup)
 
     @staticmethod
     def _atomic_write(candidate: Path, content: str) -> None:
-        """
-        Write through a temporary file in the same directory.
+        """Write through a temporary file in the same directory.
 
-        The temporary name is random and opened with O_EXCL|O_NOFOLLOW. With
-        a predictable name, a planted
-        ``.<name>.manhattan-tmp -> ~/.ssh/authorized_keys`` symlink would be
-        followed, putting model-authored content outside the workspace.
-        Every path derived from the validated one has to be opened as
-        carefully as the validated one itself.
-
-        mkstemp creates the file 0600, and os.replace keeps that mode, so the
-        mode is set explicitly: an existing file keeps its own (a script
-        stays executable), a new one gets the umask default like any editor.
+        The temporary name is random and opened O_EXCL|O_NOFOLLOW, so a planted
+        symlink cannot redirect it. mkstemp creates 0600, so the mode is set
+        explicitly: an existing file keeps its own, a new one gets the umask default.
         """
         try:
-            mode = stat.S_IMODE(candidate.stat().st_mode) & 0o777
+            mode = S_IMODE(candidate.stat().st_mode) & 0o777
         except FileNotFoundError:
             mode = 0o666 & ~_current_umask()
 
-        descriptor, temporary_name = tempfile.mkstemp(
-            dir=candidate.parent,
-            prefix=f".{candidate.name}.",
-            suffix=".manhattan-tmp",
-        )
+        descriptor, temporary_name = mkstemp(dir=candidate.parent, prefix=f".{candidate.name}.", suffix=".manhattan-tmp")
         temporary = Path(temporary_name)
 
         try:
-            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-                os.fchmod(handle.fileno(), mode)
+            with fdopen(descriptor, "w", encoding="utf-8") as handle:
+                fchmod(handle.fileno(), mode)
                 handle.write(content)
                 handle.flush()
-                os.fsync(handle.fileno())
+                fsync(handle.fileno())
 
-            os.replace(temporary, candidate)
+            replace(temporary, candidate)
         except BaseException:
             temporary.unlink(missing_ok=True)
             raise
 
     def _backup(self, request: WriteRequest, candidate: Path) -> Path | None:
-        """
-        Keep the previous version, for undo.
-
-        Backups live outside the project, under the Manhattan state
-        directory: beside the file, a planted ``.<name>.<stamp>.bak`` symlink
-        could redirect the copy out of the tree, and every edit would add a
-        hidden file to the operator's git status.
-        """
+        """Keep the previous version for undo, outside the project."""
         if request.previous is None:
             return None
 
-        stamp = time.strftime("%Y%m%d-%H%M%S-") + f"{time.time_ns() % 1_000_000:06d}"
-        target = (
-            BACKUP_DIR
-            / request.project
-            / f"{request.path.replace('/', '%2F')}.{stamp}.bak"
-        )
+        stamp = strftime("%Y%m%d-%H%M%S-") + f"{time_ns() % 1_000_000:06d}"
+        target = BACKUP_DIR / request.project / f"{request.path.replace('/', '%2F')}.{stamp}.bak"
 
         try:
             target.parent.mkdir(parents=True, exist_ok=True)

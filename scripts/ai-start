@@ -14,9 +14,10 @@ ROOT="$(CDPATH='' cd -- "$(dirname -- "$SELF")/.." && pwd)"
 
 CONFIG="$ROOT/config/profiles.conf"
 
-# How long to wait for the model to finish loading before giving up on the
-# readiness check. Loading is disk-bound and takes ~10-20s on this hardware.
+# Seconds to wait for the model to load before giving up on readiness.
 READY_TIMEOUT="${MANHATTAN_READY_TIMEOUT:-120}"
+
+
 
 usage() {
     printf 'Usage: ai-start [standard|safe|performance]\n\n'
@@ -24,6 +25,8 @@ usage() {
     printf '  safe         more headroom, lower performance\n'
     printf '  performance  less headroom, higher performance\n'
 }
+
+
 
 case "${1:-}" in
     -h | --help)
@@ -61,8 +64,10 @@ if ! systemctl --user cat manhattan-ai@.service >/dev/null 2>&1; then
     exit 1
 fi
 
-# Relocation guard: the unit stores an absolute ExecStart, so a moved or
-# duplicated checkout can silently start a different copy of the project.
+
+
+# The unit stores an absolute ExecStart, so a moved checkout could start a
+# different copy of the project.
 check_unit_path() {
     unit_path="$(
         systemctl --user show -p ExecStart --value "$SERVICE" 2>/dev/null |
@@ -87,9 +92,13 @@ check_unit_path() {
     mh_blank
 }
 
+
+
 has_http_client() {
     command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1
 }
+
+
 
 probe_health() {
     if command -v curl >/dev/null 2>&1; then
@@ -98,6 +107,8 @@ probe_health() {
         wget -q -T 2 -O /dev/null "${ENDPOINT}/health" >/dev/null 2>&1
     fi
 }
+
+
 
 mh_title "Manhattan-AI" "Local model server"
 mh_field "profile" "$PROFILE"

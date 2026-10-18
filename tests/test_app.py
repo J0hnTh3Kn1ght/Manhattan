@@ -1,15 +1,10 @@
-"""
-Application-level behaviour: wiring, interruption policy and error handling.
-
-The prompt is driven through a prompt_toolkit pipe input so the read/eval
-loop can be exercised without a real terminal.
-"""
+"""Application wiring, interruption policy and error handling, driven through a pipe input."""
 
 from __future__ import annotations
 
-import io
+from io import StringIO
 
-import pytest
+from pytest import fixture, raises
 from conftest import FakeGateway, FakeTransport, text_deltas
 from prompt_toolkit.application import create_app_session
 from prompt_toolkit.input import create_pipe_input
@@ -26,36 +21,30 @@ from manhattan.cli.commands import Command
 from manhattan.cli.render import MANHATTAN_THEME
 
 
-@pytest.fixture
+
+@fixture
 def app_session():
     with create_pipe_input() as pipe:
         with create_app_session(input=pipe, output=DummyOutput()):
             yield pipe
 
 
+
 def build_app(config, rounds=(), gateway=None, info=None):
-    console = Console(
-        file=io.StringIO(),
-        width=88,
-        theme=MANHATTAN_THEME,
-        no_color=True,
-        highlight=False,
-    )
+    console = Console(file=StringIO(), width=88, theme=MANHATTAN_THEME, no_color=True, highlight=False)
     app = ManhattanApp(config, console=console)
 
-    # Swap the live transport and gateway for scripted fakes.
     app.transport = FakeTransport(list(rounds), info=info)
-    app.tools = ToolRegistry(
-        config.agent,
-        dispatcher=KnowledgeToolDispatcher(gateway or FakeGateway()),
-    )
+    app.tools = ToolRegistry(config.agent, dispatcher=KnowledgeToolDispatcher(gateway or FakeGateway()))
     app.agent = Agent(config, app.transport, app.tools)
 
     return app
 
 
+
 def output(app) -> str:
     return app.ui.console.file.getvalue()
+
 
 
 def test_app_wires_agent_transport_and_tools(config, app_session):
@@ -67,6 +56,7 @@ def test_app_wires_agent_transport_and_tools(config, app_session):
     assert len(app.commands) >= 12
 
 
+
 def test_a_turn_renders_through_the_app(config, app_session):
     app = build_app(config, [text_deltas("Local answer.")])
 
@@ -74,6 +64,7 @@ def test_a_turn_renders_through_the_app(config, app_session):
 
     assert "Local answer." in output(app)
     assert len(app.agent.conversation.visible_messages()) == 2
+
 
 
 def test_backend_failure_is_reported_without_a_traceback(config, app_session):
@@ -87,11 +78,13 @@ def test_backend_failure_is_reported_without_a_traceback(config, app_session):
     assert "Traceback" not in text
 
 
+
 def test_unknown_command_suggests_alternatives(config, app_session):
     app = build_app(config)
 
     assert app.run_command("/contxt") is False
     assert "/context" in output(app)
+
 
 
 def test_a_failing_command_does_not_crash_the_app(config, app_session):
@@ -100,20 +93,18 @@ def test_a_failing_command_does_not_crash_the_app(config, app_session):
     def explode(context):
         raise RuntimeError("handler bug")
 
-    app.commands._by_name["status"] = Command(
-        name="status",
-        summary="",
-        handler=explode,
-    )
+    app.commands._by_name["status"] = Command(name="status", summary="", handler=explode)
 
     assert app.run_command("/status") is False
     assert "/status failed" in output(app)
+
 
 
 def test_exit_command_stops_the_loop(config, app_session):
     app = build_app(config)
 
     assert app.run_command("/exit") is True
+
 
 
 def test_first_interrupt_cancels_and_second_escalates(config, app_session):
@@ -123,8 +114,9 @@ def test_first_interrupt_cancels_and_second_escalates(config, app_session):
     app._on_sigint(2, None)
     assert app.agent.cancellation.cancelled is True
 
-    with pytest.raises(KeyboardInterrupt):
+    with raises(KeyboardInterrupt):
         app._on_sigint(2, None)
+
 
 
 def test_interrupted_turn_leaves_the_conversation_usable(config, app_session):
@@ -139,10 +131,10 @@ def test_interrupted_turn_leaves_the_conversation_usable(config, app_session):
 
     assert "Interrupted" in output(app)
 
-    # No unanswered tool calls, and the next turn can proceed.
     for message in app.agent.conversation.messages:
         if message.role == "assistant":
             assert message.tool_calls == ()
+
 
 
 def test_status_reports_backend_and_knowledge(config, app_session):
@@ -155,18 +147,13 @@ def test_status_reports_backend_and_knowledge(config, app_session):
     assert "knowledge_search" in text
 
 
+
 def test_status_reports_an_offline_backend(config, app_session):
-    app = build_app(
-        config,
-        info=ServerInfo(
-            reachable=False,
-            endpoint="http://127.0.0.1:8080",
-            error="Connection refused",
-        ),
-    )
+    app = build_app(config, info=ServerInfo(reachable=False, endpoint="http://127.0.0.1:8080", error="Connection refused"))
     app.show_status()
 
     assert "offline" in output(app)
+
 
 
 def test_knowledge_status_survives_a_broken_gateway(config, app_session):
@@ -178,6 +165,7 @@ def test_knowledge_status_survives_a_broken_gateway(config, app_session):
     assert "grimoire down" in detail
 
 
+
 def test_knowledge_status_reports_local_knowledge_alone(config, app_session, monkeypatch):
     app = build_app(config)
 
@@ -185,27 +173,17 @@ def test_knowledge_status_reports_local_knowledge_alone(config, app_session, mon
         app.tools.knowledge_gateway,
         "describe",
         lambda: {
-            "local": {
-                "root": "/k",
-                "indexed": True,
-                "documents": 4,
-                "sources": {"rust": 4},
-                "available_sources": ["rust"],
-            },
-            "grimoire": {
-                "endpoint": "http://127.0.0.1:8000",
-                "available": False,
-                "detail": "refused",
-            },
+            "local": {"root": "/k", "indexed": True, "documents": 4, "sources": {"rust": 4}, "available_sources": ["rust"]},
+            "grimoire": {"endpoint": "http://127.0.0.1:8000", "available": False, "detail": "refused"},
         },
     )
 
     available, detail = app.knowledge_status()
 
-    # Local knowledge alone still counts as available.
     assert available is True
     assert "4 local documents" in detail
     assert "Grimoire unavailable" in detail
+
 
 
 def test_context_hint_is_hidden_on_an_empty_session(config, app_session):
@@ -215,6 +193,7 @@ def test_context_hint_is_hidden_on_an_empty_session(config, app_session):
 
     app.run_turn("hello")
     assert app._context_hint().startswith("ctx ")
+
 
 
 def test_session_is_not_written_when_persistence_is_off(config, app_session, tmp_path):
@@ -227,6 +206,7 @@ def test_session_is_not_written_when_persistence_is_off(config, app_session, tmp
     assert not (tmp_path / "sessions").exists()
 
 
+
 def test_unexpected_failures_never_show_a_traceback(config, app_session):
     app = build_app(config, [ZeroDivisionError("bug in a lower layer")])
 
@@ -236,6 +216,7 @@ def test_unexpected_failures_never_show_a_traceback(config, app_session):
     assert "The turn failed unexpectedly." in text
     assert "Traceback" not in text
     assert "ZeroDivisionError" not in text
+
 
 
 def test_debug_mode_shows_the_traceback(config, app_session):

@@ -1,18 +1,12 @@
-"""
-Terminal approval for workspace writes.
+"""Terminal approval for workspace writes.
 
-Shows the proposed change as a diff and waits for a decision. This is the
-step that makes writing safe to enable: the agent reads untrusted documents,
-and a human looking at the exact content before it lands is what stops a
-prompt-injected instruction from becoming a file.
-
-The agent core knows only the :class:`ApprovalPolicy` protocol, so this
-terminal implementation stays here in the CLI layer.
+The agent reads untrusted documents; a human reading the exact diff before
+it lands is what stops an injected instruction from becoming a file.
 """
 
 from __future__ import annotations
 
-import signal
+from signal import default_int_handler, SIGINT, signal
 
 from rich.console import Console
 from rich.syntax import Syntax
@@ -20,17 +14,16 @@ from rich.text import Text
 
 from workspace.approval import WriteDecision, WriteRequest
 
-#: Diff lines shown before the body is collapsed behind "view full".
 MAX_PREVIEW_LINES = 40
 
 
-class ConsoleApproval:
-    """Asks the operator to approve each write, showing the diff."""
 
+
+
+class ConsoleApproval:
     def __init__(self, console: Console, renderer=None) -> None:
         self.console = console
-        #: The renderer, when present, is asked to drop its live region so
-        #: the prompt is not drawn underneath a spinner.
+        #: Its live region is dropped so the prompt is not drawn under a spinner.
         self.renderer = renderer
 
     def review(self, request: WriteRequest) -> WriteDecision:
@@ -56,9 +49,7 @@ class ConsoleApproval:
                 return WriteDecision.deny("Interrupted; nothing was written.")
 
         if answer == "approve":
-            self.console.print(
-                Text(f"  writing {request.project}/{request.path}", style="dim")
-            )
+            self.console.print(Text(f"  writing {request.project}/{request.path}", style="dim"))
             return WriteDecision.allow()
 
         return WriteDecision.deny("The operator declined this write.")
@@ -67,12 +58,7 @@ class ConsoleApproval:
 
     def _show(self, request: WriteRequest, full: bool = False) -> None:
         self.console.print()
-        self.console.print(
-            Text.assemble(
-                ("Write ", "bold color(39)"),
-                (f"{request.project}/{request.path}", "color(75)"),
-            )
-        )
+        self.console.print(Text.assemble(("Write ", "bold color(39)"), (f"{request.project}/{request.path}", "color(75)")))
         self.console.print(Text(f"  {request.summary()}", style="dim"))
         self.console.print()
 
@@ -84,41 +70,23 @@ class ConsoleApproval:
 
         body = lines if full else lines[:MAX_PREVIEW_LINES]
 
-        self.console.print(
-            Syntax(
-                "\n".join(body),
-                "diff",
-                theme="ansi_dark",
-                background_color="default",
-                word_wrap=True,
-            )
-        )
+        self.console.print(Syntax("\n".join(body), "diff", theme="ansi_dark", background_color="default", word_wrap=True))
 
         hidden = len(lines) - len(body)
 
         if hidden > 0:
-            self.console.print(
-                Text(f"  … {hidden} more lines", style="dim")
-            )
+            self.console.print(Text(f"  … {hidden} more lines", style="dim"))
 
         self.console.print()
 
     def _ask(self) -> str:
-        """
-        Read a decision.
+        """Read a decision. Enter, unreadable stdin and Ctrl+C all mean no.
 
-        Defaults to refusing: a bare Enter, an unreadable stdin or an
-        interrupt must never be taken as consent.
-
-        The app installs a SIGINT handler for the duration of a turn that
-        cancels rather than raises. Left in place here it would swallow
-        Ctrl+C: PEP 475 resumes the blocking read, the prompt sits there
-        with no feedback, and a later "y" would write for a turn the
-        operator had already cancelled. Default handling is restored while
-        waiting so Ctrl+C means what it looks like it means.
+        The turn's SIGINT handler cancels instead of raising, which would leave this
+        read blocked; default handling is restored while waiting.
         """
         try:
-            previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+            previous = signal(SIGINT, default_int_handler)
             restore = True
         except ValueError:  # not on the main thread
             previous, restore = None, False
@@ -128,20 +96,12 @@ class ConsoleApproval:
         finally:
             if restore:
                 try:
-                    signal.signal(signal.SIGINT, previous)
+                    signal(SIGINT, previous)
                 except (ValueError, TypeError):
                     pass
 
     def _read_answer(self) -> str:
-        prompt = Text.assemble(
-            ("  [", "dim"),
-            ("y", "bold"),
-            ("]es  [", "dim"),
-            ("n", "bold"),
-            ("]o  [", "dim"),
-            ("d", "bold"),
-            ("]iff in full  ", "dim"),
-        )
+        prompt = Text.assemble(("  [", "dim"), ("y", "bold"), ("]es  [", "dim"), ("n", "bold"), ("]o  [", "dim"), ("d", "bold"), ("]iff in full  ", "dim"))
         self.console.print(prompt, end="")
 
         answer = input().strip().lower()
@@ -155,17 +115,11 @@ class ConsoleApproval:
         return "decline"
 
 
-class AutoDeny:
-    """
-    Refuse every write, explaining why.
 
-    Used when writing is enabled but the session cannot ask -- a piped
-    ``--prompt`` run, for instance. Silently writing without review would be
-    exactly the wrong default.
-    """
+
+
+class AutoDeny:
+    """Refuse every write. Used when the session cannot ask, such as ``--prompt``."""
 
     def review(self, request: WriteRequest) -> WriteDecision:
-        return WriteDecision.deny(
-            "This session cannot ask for approval, so writes are refused. "
-            "Run manhattan-agent interactively to approve changes."
-        )
+        return WriteDecision.deny("This session cannot ask for approval, so writes are refused. Run manhattan-agent interactively to approve changes.")

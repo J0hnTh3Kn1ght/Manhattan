@@ -14,10 +14,14 @@ ROOT="$(CDPATH='' cd -- "$(dirname -- "$SELF")/.." && pwd)"
 
 PROFILES="standard safe performance"
 
+
+
 usage() {
     printf 'Usage: ai-stop [standard|safe|performance]\n\n'
     printf 'With no argument, every Manhattan-AI profile is stopped.\n'
 }
+
+
 
 case "${1:-}" in
     -h | --help)

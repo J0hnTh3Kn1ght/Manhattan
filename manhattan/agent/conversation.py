@@ -1,58 +1,50 @@
-"""
-Conversation state and context accounting.
+"""The model conversation and context accounting.
 
-This is the *model* conversation: an ordered list of structured messages that
-serialize to the OpenAI-compatible wire format llama-server expects. It has
-nothing to do with the terminal's input history -- see
-``manhattan.cli.history`` for that.
+Messages serialize to the OpenAI-compatible wire format llama-server expects.
+The terminal's input history lives in ``manhattan.cli.history``.
 """
 
 from __future__ import annotations
 
-import json
-import math
-import time
+from json import JSONDecodeError, loads
+from math import ceil
+from time import time
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Iterator, Literal
 
 Role = Literal["system", "user", "assistant", "tool"]
 
-# Rough token estimate. GLM-class tokenizers land near 3.6-4.0 characters per
-# token for mixed English/code. The estimate is only used for the context
-# meter; llama-server's reported usage replaces it whenever available.
+# GLM-class tokenizers average 3.6-4.0 characters per token on mixed text.
+# Only the context meter uses this; server-reported usage replaces it.
 CHARS_PER_TOKEN = 3.8
 
-# Per-message framing overhead (role markers, delimiters).
 MESSAGE_TOKEN_OVERHEAD = 4
+
 
 
 def estimate_tokens(text: str | None) -> int:
     if not text:
         return 0
 
-    return max(1, math.ceil(len(text) / CHARS_PER_TOKEN))
+    return max(1, ceil(len(text) / CHARS_PER_TOKEN))
+
+
+
 
 
 @dataclass(frozen=True)
 class ToolCall:
-    """A tool call requested by the model."""
-
     id: str
     name: str
     arguments: str  # raw JSON text as emitted by the model
 
     def parsed_arguments(self) -> dict[str, Any]:
-        """
-        Parse the argument JSON.
-
-        Raises ``ValueError`` for malformed or non-object arguments so the
-        caller can report a tool failure instead of crashing the turn.
-        """
+        """Parse the argument JSON, raising ``ValueError`` unless it is an object."""
         raw = self.arguments.strip() or "{}"
 
         try:
-            data = json.loads(raw)
-        except (TypeError, json.JSONDecodeError) as exc:
+            data = loads(raw)
+        except (TypeError, JSONDecodeError) as exc:
             raise ValueError("Tool arguments are not valid JSON.") from exc
 
         if not isinstance(data, dict):
@@ -61,24 +53,20 @@ class ToolCall:
         return data
 
     def to_wire(self) -> dict[str, Any]:
-        return {
-            "id": self.id,
-            "type": "function",
-            "function": {"name": self.name, "arguments": self.arguments},
-        }
+        return {"id": self.id, "type": "function", "function": {"name": self.name, "arguments": self.arguments}}
+
+
+
 
 
 @dataclass
 class Message:
-    """A single conversation message."""
-
     role: Role
     content: str | None = None
     tool_calls: tuple[ToolCall, ...] = ()
     tool_call_id: str | None = None
     name: str | None = None
-    created: float = field(default_factory=time.time)
-    #: Set when a turn was interrupted mid-generation.
+    created: float = field(default_factory=time)
     interrupted: bool = False
 
     @property
@@ -93,8 +81,7 @@ class Message:
     def to_wire(self) -> dict[str, Any]:
         payload: dict[str, Any] = {"role": self.role}
 
-        # llama-server accepts a null content on assistant tool-call turns,
-        # but an empty string is the safer interoperable choice.
+        # An empty string interoperates better than null on tool-call turns.
         payload["content"] = self.content if self.content is not None else ""
 
         if self.tool_calls:
@@ -109,10 +96,11 @@ class Message:
         return payload
 
 
+
+
+
 @dataclass(frozen=True)
 class ContextStats:
-    """A snapshot of context usage, surfaced by ``/context``."""
-
     messages: int
     user_messages: int
     assistant_messages: int
@@ -132,12 +120,8 @@ class ContextStats:
 
     @property
     def ratio(self) -> float:
-        """Fraction of the usable window consumed (server usage preferred)."""
-        tokens = (
-            self.last_prompt_tokens
-            if self.last_prompt_tokens is not None
-            else self.estimated_tokens
-        )
+        """Fraction of the usable window consumed, preferring server-reported usage."""
+        tokens = self.last_prompt_tokens if self.last_prompt_tokens is not None else self.estimated_tokens
         return min(1.0, tokens / self.usable)
 
     @property
@@ -145,13 +129,14 @@ class ContextStats:
         return int(round(self.ratio * 100))
 
 
-class Conversation:
-    """
-    Ordered model conversation with a pinned system message.
 
-    ``checkpoint``/``rollback`` exist so a failed or cancelled turn cannot
-    leave the conversation in a state the server would reject -- most
-    importantly an assistant tool-call message with no matching tool result.
+
+
+class Conversation:
+    """Ordered model conversation with a pinned system message.
+
+    ``checkpoint``/``rollback`` keep a failed or cancelled turn from leaving a
+    state the server rejects, such as a tool call with no result.
     """
 
     def __init__(self, system_prompt: str) -> None:
@@ -177,7 +162,6 @@ class Conversation:
         return self._system_prompt
 
     def visible_messages(self) -> tuple[Message, ...]:
-        """Messages excluding the pinned system prompt."""
         return tuple(m for m in self._messages if m.role != "system")
 
     def wire(self) -> list[dict[str, Any]]:
@@ -190,40 +174,22 @@ class Conversation:
         self._messages.append(message)
         return message
 
-    def add_assistant(
-        self,
-        content: str | None,
-        *,
-        tool_calls: Iterable[ToolCall] = (),
-        interrupted: bool = False,
-    ) -> Message:
-        message = Message(
-            role="assistant",
-            content=content,
-            tool_calls=tuple(tool_calls),
-            interrupted=interrupted,
-        )
+    def add_assistant(self, content: str | None, *, tool_calls: Iterable[ToolCall] = (), interrupted: bool = False) -> Message:
+        message = Message(role="assistant", content=content, tool_calls=tuple(tool_calls), interrupted=interrupted)
         self._messages.append(message)
         return message
 
     def add_tool_result(self, call: ToolCall, content: str) -> Message:
-        message = Message(
-            role="tool",
-            content=content,
-            tool_call_id=call.id,
-            name=call.name,
-        )
+        message = Message(role="tool", content=content, tool_call_id=call.id, name=call.name)
         self._messages.append(message)
         return message
 
     def clear(self) -> None:
-        """Drop the conversation, keeping the current system prompt."""
         self._messages = [Message(role="system", content=self._system_prompt)]
         self.last_prompt_tokens = None
         self.last_completion_tokens = None
 
     def reset(self, system_prompt: str | None = None) -> None:
-        """Restore the initial state, optionally replacing the system prompt."""
         if system_prompt is not None:
             self._system_prompt = system_prompt
 
@@ -235,57 +201,32 @@ class Conversation:
         return len(self._messages)
 
     def rollback(self, mark: int) -> None:
-        """Discard every message added after ``mark``."""
         if 0 <= mark < len(self._messages):
             del self._messages[mark:]
 
     def drop_dangling_tool_calls(self) -> int:
-        """
-        Remove assistant tool-call messages whose results are missing.
-
-        An interrupted turn can leave a tool call unanswered; sending that
-        back to the model produces a protocol error. Returns the number of
-        messages removed.
-        """
-        answered = {
-            message.tool_call_id
-            for message in self._messages
-            if message.role == "tool" and message.tool_call_id
-        }
+        """Remove assistant tool calls whose results are missing; returns how many."""
+        answered = {message.tool_call_id for message in self._messages if message.role == "tool" and message.tool_call_id}
 
         keep: list[Message] = []
         removed = 0
 
         for message in self._messages:
             if message.role == "assistant" and message.tool_calls:
-                unanswered = [
-                    call for call in message.tool_calls if call.id not in answered
-                ]
+                unanswered = [call for call in message.tool_calls if call.id not in answered]
 
                 if unanswered:
                     if len(unanswered) == len(message.tool_calls):
-                        # Nothing in this message was answered: drop it, but
-                        # keep any text the model had already produced.
+                        # Nothing was answered: drop the calls, keep any text already produced.
                         if message.content and message.content.strip():
-                            keep.append(
-                                Message(
-                                    role="assistant",
-                                    content=message.content,
-                                    created=message.created,
-                                    interrupted=True,
-                                )
-                            )
+                            keep.append(Message(role="assistant", content=message.content, created=message.created, interrupted=True))
                         removed += 1
                         continue
 
                     message = Message(
                         role="assistant",
                         content=message.content,
-                        tool_calls=tuple(
-                            call
-                            for call in message.tool_calls
-                            if call.id in answered
-                        ),
+                        tool_calls=tuple(call for call in message.tool_calls if call.id in answered),
                         created=message.created,
                         interrupted=True,
                     )
@@ -316,9 +257,7 @@ class Conversation:
 
             if message.role == "tool":
                 tool_tokens += tokens
-                largest_tool_result = max(
-                    largest_tool_result, len(message.content or "")
-                )
+                largest_tool_result = max(largest_tool_result, len(message.content or ""))
             else:
                 conversation_tokens += tokens
 
@@ -338,25 +277,14 @@ class Conversation:
         )
 
     def transcript(self) -> list[dict[str, Any]]:
-        """A JSON-safe transcript, used by opt-in session persistence."""
+        """A JSON-safe transcript for opt-in session persistence."""
         entries: list[dict[str, Any]] = []
 
         for message in self._messages:
-            entry: dict[str, Any] = {
-                "role": message.role,
-                "content": message.content,
-                "created": message.created,
-            }
+            entry: dict[str, Any] = {"role": message.role, "content": message.content, "created": message.created}
 
             if message.tool_calls:
-                entry["tool_calls"] = [
-                    {
-                        "id": call.id,
-                        "name": call.name,
-                        "arguments": call.arguments,
-                    }
-                    for call in message.tool_calls
-                ]
+                entry["tool_calls"] = [{"id": call.id, "name": call.name, "arguments": call.arguments} for call in message.tool_calls]
 
             if message.tool_call_id:
                 entry["tool_call_id"] = message.tool_call_id

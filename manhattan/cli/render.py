@@ -1,19 +1,12 @@
-"""
-Terminal rendering.
+"""Terminal rendering, a pure consumer of :mod:`manhattan.agent.events`.
 
-The renderer is a pure consumer of :mod:`manhattan.agent.events`. It holds no
-agent state and makes no decisions about what the agent does, which is what
-makes it replaceable: a different front-end implements ``handle()`` and
-nothing in the agent changes.
-
-Streaming strategy: completed Markdown blocks are printed once and scroll
-away normally; only the unfinished tail sits in a small live region. There is
-no full-screen redraw, which keeps the UI usable over a slow link.
+Completed Markdown blocks are printed once and scroll away; only the
+unfinished tail sits in a small live region.
 """
 
 from __future__ import annotations
 
-import time
+from time import monotonic
 from dataclasses import dataclass
 from typing import Any, Iterable, Sequence
 
@@ -24,16 +17,12 @@ from rich.table import Table
 from rich.text import Text
 from rich.theme import Theme
 
-from ..agent import events as ev
+from ..agent.events import AgentError, AgentEvent, AgentNotice, AssistantFinished, AssistantStarted, AssistantThinking, AssistantToken, ToolFailed, ToolFinished, ToolStarted, TurnCancelled, TurnFinished, TurnStarted
 from ..config import Config
 from .markdown import MarkdownStream
 
-# Blue for identity and values, grey for detail, green/red kept for state so
-# success and failure stay readable at a glance.
-#
-# Colours are pinned by number rather than by name so they match
-# scripts/lib/manhattan-ui.sh exactly: 39 DeepSkyBlue1 for identity,
-# 75 SteelBlue1 for values. Rich degrades both on smaller palettes.
+# Colour numbers match scripts/lib/manhattan-ui.sh: 39 DeepSkyBlue1 for
+# identity, 75 SteelBlue1 for values.
 MANHATTAN_THEME = Theme(
     {
         "manhattan.label": "bold color(39)",
@@ -54,50 +43,41 @@ MANHATTAN_THEME = Theme(
     }
 )
 
-RUNNING = "●"  # ●
-SUCCESS = "✓"  # ✓
-FAILURE = "✗"  # ✗
+RUNNING = "●"
+SUCCESS = "✓"
+FAILURE = "✗"
 
 SPINNER_FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
-# Short, actionable hints for the failures an operator can actually fix.
 ERROR_HINTS: dict[str, str] = {
     "transport": "Start the backend with `ai-start`, then try again.",
     "protocol": "llama-server returned something unexpected; /debug shows the payload.",
     "rejected": "The backend is running but refused this request; /debug shows why.",
-    "context": (
-        "Use /clear to start a fresh conversation, or lower agent.read_chars "
-        "so retrieved documents take less room."
-    ),
+    "context": "Use /clear to start a fresh conversation, or lower agent.read_chars so retrieved documents take less room.",
 }
 
 
-class _LeftHeading(Heading):
-    """Markdown headings, left-aligned and unboxed."""
 
+
+
+class _LeftHeading(Heading):
     LEVEL_ALIGN: dict[str, str] = {}
 
-
 class ManhattanMarkdown(Markdown):
-    """Markdown with Manhattan's heading treatment."""
-
     elements = {**Markdown.elements, "heading_open": _LeftHeading}
+
+
+
 
 
 @dataclass
 class WorkingIndicator:
-    """A one-line activity indicator with elapsed time."""
-
     label: str
     started: float
     animate: bool = True
 
-    def __rich_console__(
-        self,
-        console: Console,
-        options: ConsoleOptions,
-    ) -> RenderResult:
-        elapsed = time.monotonic() - self.started
+    def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
+        elapsed = monotonic() - self.started
 
         if self.animate:
             frame = SPINNER_FRAMES[int(elapsed * 10) % len(SPINNER_FRAMES)]
@@ -108,22 +88,18 @@ class WorkingIndicator:
         yield Text(f"{frame} {self.label}{suffix}", style="manhattan.status")
 
 
-class ConsoleRenderer:
-    """Renders agent events to a terminal."""
 
+
+
+class ConsoleRenderer:
     def __init__(self, config: Config, console: Console | None = None) -> None:
         self.config = config
-        self.console = console or Console(
-            theme=MANHATTAN_THEME,
-            no_color=not config.ui.color,
-            highlight=False,
-            soft_wrap=False,
-        )
+        self.console = console or Console(theme=MANHATTAN_THEME, no_color=not config.ui.color, highlight=False, soft_wrap=False)
 
         self._live: Live | None = None
         self._stream = MarkdownStream()
         self._status: str = "Working"
-        self._status_started = time.monotonic()
+        self._status_started = monotonic()
         self._label_shown = False
         self._streaming = False
         self._last_block: str | None = None
@@ -158,7 +134,7 @@ class ConsoleRenderer:
         self._print(self._render_markdown(text))
 
     def print_section(self, title: str, rows: Sequence[tuple[str, str]]) -> None:
-        """A compact two-column block used by /status, /context and friends."""
+        """Two-column block used by /status, /context and others."""
         table = Table.grid(padding=(0, 2))
         table.add_column(style="manhattan.key", no_wrap=True)
         table.add_column(overflow="fold")
@@ -190,7 +166,7 @@ class ConsoleRenderer:
 
     # -- event handling ---------------------------------------------------
 
-    def handle(self, event: ev.AgentEvent) -> None:
+    def handle(self, event: AgentEvent) -> None:
         handler = getattr(self, f"_on_{type(event).__name__}", None)
 
         if handler is not None:
@@ -198,27 +174,24 @@ class ConsoleRenderer:
 
     # TurnStarted -------------------------------------------------------
 
-    def _on_TurnStarted(self, event: ev.TurnStarted) -> None:
-        self._turn_started = time.monotonic()
+    def _on_TurnStarted(self, event: TurnStarted) -> None:
+        self._turn_started = monotonic()
         self._stream.reset()
         self._label_shown = False
         self._streaming = False
         self._start_live("Working")
 
-    def _on_AssistantStarted(self, event: ev.AssistantStarted) -> None:
+    def _on_AssistantStarted(self, event: AssistantStarted) -> None:
         self._label_shown = False
         self._streaming = False
         self._stream.reset()
-        self._set_status(
-            "Thinking" if event.round_index == 0 else "Composing answer"
-        )
+        self._set_status("Thinking" if event.round_index == 0 else "Composing answer")
 
-    def _on_AssistantThinking(self, event: ev.AssistantThinking) -> None:
-        # Reasoning text is never displayed; only the activity is.
+    def _on_AssistantThinking(self, event: AssistantThinking) -> None:
         if not self._streaming:
             self._set_status("Reasoning")
 
-    def _on_AssistantToken(self, event: ev.AssistantToken) -> None:
+    def _on_AssistantToken(self, event: AssistantToken) -> None:
         if not self._label_shown:
             self._show_label()
 
@@ -226,7 +199,7 @@ class ConsoleRenderer:
         self._commit(self._stream.feed(event.text))
         self._update_tail()
 
-    def _on_AssistantFinished(self, event: ev.AssistantFinished) -> None:
+    def _on_AssistantFinished(self, event: AssistantFinished) -> None:
         if not event.text.strip():
             return
 
@@ -242,57 +215,37 @@ class ConsoleRenderer:
 
     # Tools -------------------------------------------------------------
 
-    def _on_ToolStarted(self, event: ev.ToolStarted) -> None:
+    def _on_ToolStarted(self, event: ToolStarted) -> None:
         self._blank_live()
         self.blank()
-        self._print(
-            Text.assemble(
-                (f"{RUNNING} ", "manhattan.tool"),
-                (event.title, "manhattan.tool"),
-            )
-        )
+        self._print(Text.assemble((f"{RUNNING} ", "manhattan.tool"), (event.title, "manhattan.tool")))
 
         if self.config.ui.tool_details:
             self._details(event.details)
 
         if self.config.debug and event.arguments:
-            self._print(
-                Text(f"  args: {event.arguments}", style="manhattan.detail")
-            )
+            self._print(Text(f"  args: {event.arguments}", style="manhattan.detail"))
 
         self._set_status(f"Running {event.name}")
 
-    def _on_ToolFinished(self, event: ev.ToolFinished) -> None:
+    def _on_ToolFinished(self, event: ToolFinished) -> None:
         suffix = ""
 
         if self.config.debug:
             suffix = f"  ({event.duration_ms:.0f} ms, {event.result_chars} chars)"
 
-        self._print(
-            Text.assemble(
-                (f"{SUCCESS} ", "manhattan.ok"),
-                (event.summary, "manhattan.ok"),
-                (suffix, "manhattan.detail"),
-            )
-        )
+        self._print(Text.assemble((f"{SUCCESS} ", "manhattan.ok"), (event.summary, "manhattan.ok"), (suffix, "manhattan.detail")))
 
         if self.config.ui.tool_details:
             self._details(event.details)
 
         if self.config.debug and event.raw:
-            self._print(
-                Text(f"  raw: {event.raw[:600]}", style="manhattan.detail")
-            )
+            self._print(Text(f"  raw: {event.raw[:600]}", style="manhattan.detail"))
 
         self._set_status("Working")
 
-    def _on_ToolFailed(self, event: ev.ToolFailed) -> None:
-        self._print(
-            Text.assemble(
-                (f"{FAILURE} ", "manhattan.fail"),
-                (event.error, "manhattan.fail"),
-            )
-        )
+    def _on_ToolFailed(self, event: ToolFailed) -> None:
+        self._print(Text.assemble((f"{FAILURE} ", "manhattan.fail"), (event.error, "manhattan.fail")))
 
         if event.detail and self.config.debug:
             self._print(Text(f"  {event.detail}", style="manhattan.detail"))
@@ -301,12 +254,12 @@ class ConsoleRenderer:
 
     # Turn outcome ------------------------------------------------------
 
-    def _on_AgentNotice(self, event: ev.AgentNotice) -> None:
+    def _on_AgentNotice(self, event: AgentNotice) -> None:
         self._blank_live()
         self.blank()
         self._print(Text(event.message, style="manhattan.notice"))
 
-    def _on_AgentError(self, event: ev.AgentError) -> None:
+    def _on_AgentError(self, event: AgentError) -> None:
         self._finish_live()
         self.blank()
         self.error(event.message, event.detail)
@@ -316,12 +269,12 @@ class ConsoleRenderer:
         if hint and not self.config.debug:
             self._print(Text(f"  {hint}", style="manhattan.detail"))
 
-    def _on_TurnCancelled(self, event: ev.TurnCancelled) -> None:
+    def _on_TurnCancelled(self, event: TurnCancelled) -> None:
         self._commit(self._stream.flush())
         self._finish_live()
         self._print(Text("⏸ Interrupted", style="manhattan.notice"))
 
-    def _on_TurnFinished(self, event: ev.TurnFinished) -> None:
+    def _on_TurnFinished(self, event: TurnFinished) -> None:
         self._finish_live()
 
         if not self.config.debug:
@@ -345,43 +298,27 @@ class ConsoleRenderer:
 
     def _start_live(self, status: str) -> None:
         self._status = status
-        self._status_started = time.monotonic()
+        self._status_started = monotonic()
 
         if not self.interactive or self._live is not None:
             return
 
-        self._live = Live(
-            self._indicator(),
-            console=self.console,
-            refresh_per_second=10,
-            transient=True,
-            auto_refresh=True,
-        )
+        self._live = Live(self._indicator(), console=self.console, refresh_per_second=10, transient=True, auto_refresh=True)
         self._live.start()
 
     def _set_status(self, status: str) -> None:
         if status != self._status:
             self._status = status
-            self._status_started = time.monotonic()
+            self._status_started = monotonic()
 
         if self._live is not None and not self._streaming:
             self._live.update(self._indicator())
 
     def _indicator(self) -> WorkingIndicator:
-        return WorkingIndicator(
-            label=self._status,
-            started=self._status_started,
-            animate=self.config.ui.spinner and self.interactive,
-        )
+        return WorkingIndicator(label=self._status, started=self._status_started, animate=self.config.ui.spinner and self.interactive)
 
     def _commit(self, blocks: Sequence[str]) -> None:
-        """
-        Print finished Markdown blocks permanently.
-
-        The live region is emptied first. Rich redraws it after every print,
-        so leaving the old tail in place would briefly show the same text
-        twice: once committed above, once as the pending tail below.
-        """
+        """Print finished blocks, emptying the live region first so the tail is not shown twice."""
         if not blocks:
             return
 
@@ -411,35 +348,21 @@ class ConsoleRenderer:
 
             try:
                 live.stop()
-            except Exception:  # noqa: BLE001 - teardown must not raise
+            except Exception:  # noqa: BLE001
                 pass
 
         self._streaming = False
 
     def abort(self) -> None:
-        """Tear the live region down after an interruption."""
         self._finish_live()
         self._stream.reset()
 
     # -- internals ---------------------------------------------------------
 
     def _details(self, details: Sequence[str]) -> None:
-        """
-        Print tool detail lines.
-
-        Details are one-liners by contract: a long document path is elided
-        rather than wrapped, so a tool block stays two or three lines tall
-        regardless of terminal width.
-        """
+        """One line per detail: long paths are elided, never wrapped."""
         for detail in details:
-            self._print(
-                Text(
-                    f"  {detail}",
-                    style="manhattan.detail",
-                    no_wrap=True,
-                    overflow="ellipsis",
-                )
-            )
+            self._print(Text(f"  {detail}", style="manhattan.detail", no_wrap=True, overflow="ellipsis"))
 
     def _show_label(self) -> None:
         self._blank_live()
@@ -456,12 +379,11 @@ class ConsoleRenderer:
 
         try:
             return ManhattanMarkdown(text, code_theme="ansi_dark", hyperlinks=False)
-        except Exception:  # noqa: BLE001 - never lose output to a parser bug
+        except Exception:  # noqa: BLE001
             return Text(text)
 
     def _print(self, renderable: Any) -> None:
-        # Printing through the Live console keeps committed output above the
-        # live region instead of fighting with it.
+        # Through the Live console, so output stays above the live region.
         target = self._live.console if self._live is not None else self.console
         target.print(renderable)
         self._last_block = "content"

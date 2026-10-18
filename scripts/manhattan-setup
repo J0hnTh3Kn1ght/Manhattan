@@ -1,16 +1,11 @@
 #!/bin/sh
-# Manhattan-AI setup.
+# Manhattan-AI setup: system packages (apt, dnf, pacman), Python environment,
+# llama.cpp, a GGUF model, Grimoire, the systemd unit and command links.
+# Every step is idempotent and interrupted downloads resume.
 #
-# Installs the whole local stack in one pass: system packages for Debian,
-# Fedora and Arch families, the Python environment, llama.cpp built for the
-# GPU that is actually present, a GGUF model from Hugging Face, Grimoire, the
-# systemd user unit and the command links. Every step is idempotent, so the
-# same command repairs or updates an existing install, and an interrupted
-# model download resumes where it stopped.
-#
-#   manhattan-setup                 full install (asks before heavy steps)
+#   manhattan-setup                 full install
 #   manhattan-setup model ...       list, search, install or select models
-#   manhattan-setup doctor          report what is installed; changes nothing
+#   manhattan-setup doctor          report what is installed
 set -eu
 
 SELF="$0"
@@ -70,6 +65,8 @@ SKIP_MODEL=0
 SKIP_GRIMOIRE=0
 SKIP_SERVICE=0
 
+
+
 usage() {
     cat <<'EOF'
 Usage: manhattan-setup [install] [options]
@@ -107,11 +104,10 @@ Set HF_TOKEN to download gated or private Hugging Face models.
 EOF
 }
 
+
+
 # ---------------------------------------------------------------------------
 # Presentation
-#
-# Built on scripts/lib/manhattan-ui.sh so setup reads like the agent and the
-# other tools: blue for identity and values, grey for detail.
 # ---------------------------------------------------------------------------
 
 if [ "$MH_MARK_OK" = "+" ]; then
@@ -135,6 +131,8 @@ fi
 STEP_N=0
 STEP_TOTAL=7
 
+
+
 repeat() {
     _count="$1"
     _out=""
@@ -147,9 +145,13 @@ repeat() {
     printf '%s' "$_out"
 }
 
+
+
 rule() {
     printf '%s%s%s\n' "$MH_LABEL" "$(repeat 52 "$RULE_CHAR")" "$MH_RESET"
 }
+
+
 
 section() {
     STEP_N=$((STEP_N + 1))
@@ -159,9 +161,13 @@ section() {
     rule
 }
 
+
+
 skipped() {
     mh_note "Skipped${1:+: $1}"
 }
+
+
 
 spinner_frame() {
     if [ "$UTF8" = 1 ]; then
@@ -187,6 +193,8 @@ spinner_frame() {
     fi
 }
 
+
+
 human() {
     LC_ALL=C awk -v b="$1" 'BEGIN {
         split("B KB MB GB TB", unit, " ")
@@ -196,6 +204,8 @@ human() {
         else printf "%.1f %s", b, unit[i]
     }'
 }
+
+
 
 clock() {
     _h=$(($1 / 3600))
@@ -209,27 +219,36 @@ clock() {
     fi
 }
 
+
+
 cursor_hide() {
     [ "$LIVE" = 1 ] && printf '\033[?25l'
     return 0
 }
+
+
 
 cursor_show() {
     [ "$LIVE" = 1 ] && printf '\033[?25h'
     return 0
 }
 
+
+
 clear_line() {
     [ "$LIVE" = 1 ] && printf '\r\033[K'
     return 0
 }
 
+
+
 log() {
     printf '%s\n' "$*" >>"$LOG_FILE"
 }
 
-# ask <question> <Y|N>  -- returns 0 for yes. Defaults apply under --yes or
-# when there is no terminal to ask on.
+
+
+# ask <question> <Y|N>  -- the default applies under --yes or without a terminal.
 ask() {
     if [ "$ASSUME_YES" = 1 ] || [ ! -t 0 ]; then
         [ "$2" = "Y" ]
@@ -252,8 +271,9 @@ ask() {
     esac
 }
 
-# run_task <label> <command...>  -- runs quietly into the log with a spinner
-# and elapsed time; on failure shows the end of the log.
+
+
+# run_task <label> <command...>  -- output goes to the log behind a spinner.
 run_task() {
     _label="$1"
     shift
@@ -282,7 +302,7 @@ run_task() {
             _elapsed=$(($(date +%s) - _started))
             _extra=""
 
-            # Compilers print "[ 42%]"; surface it so long builds show progress.
+            # Compilers print "[ 42%]"; shown so long builds report progress.
             _pct="$(tail -n 3 "$LOG_FILE" 2>/dev/null | grep -o '\[ *[0-9]*%\]' | tail -n 1 | tr -d '[] ')"
 
             if [ -n "$_pct" ]; then
@@ -319,6 +339,8 @@ run_task() {
     return "$_status"
 }
 
+
+
 die() {
     mh_fail "$1"
     shift
@@ -330,6 +352,8 @@ die() {
     exit 1
 }
 
+
+
 # ---------------------------------------------------------------------------
 # Cleanup
 # ---------------------------------------------------------------------------
@@ -337,15 +361,18 @@ die() {
 BACKGROUND_PIDS=""
 TASK_PID=""
 
+
+
 cleanup() {
-    # Background jobs of a non-interactive shell ignore Ctrl+C, so they are
-    # stopped here rather than left running after setup exits.
+    # Background jobs of a non-interactive shell ignore Ctrl+C.
     for _pid in $TASK_PID $BACKGROUND_PIDS; do
         kill "$_pid" 2>/dev/null || true
     done
 
     cursor_show
 }
+
+
 
 interrupted() {
     clear_line
@@ -356,6 +383,8 @@ interrupted() {
     exit 130
 }
 
+
+
 trap cleanup EXIT
 trap interrupted INT TERM
 
@@ -363,8 +392,10 @@ trap interrupted INT TERM
 # System detection
 # ---------------------------------------------------------------------------
 
+
+
 os_release() {
-    # Read one key from /etc/os-release without sourcing it into this shell.
+    # One key, without sourcing the file into this shell.
     [ -r /etc/os-release ] || return 0
     (
         . /etc/os-release
@@ -372,12 +403,14 @@ os_release() {
     )
 }
 
+
+
 detect_distro() {
     DISTRO_NAME="$(os_release PRETTY_NAME)"
     DISTRO_ID="$(os_release ID)"
     _like="$(os_release ID_LIKE)"
 
-    # Lets the package plan be previewed for another family (with --dry-run).
+    # Previews the package plan of another family (with --dry-run).
     if [ -n "${MANHATTAN_SETUP_DISTRO:-}" ]; then
         DISTRO_ID="$MANHATTAN_SETUP_DISTRO"
         _like=""
@@ -415,6 +448,8 @@ detect_distro() {
 
     DISTRO_NAME="${DISTRO_NAME:-unknown Linux}"
 }
+
+
 
 detect_hardware() {
     CPU_NAME="$(sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo 2>/dev/null | head -n 1)"
@@ -467,22 +502,32 @@ detect_hardware() {
     fi
 }
 
+
+
 disk_free_bytes() {
     df -Pk "$1" 2>/dev/null | awk 'NR == 2 { printf "%.0f", $4 * 1024 }'
 }
+
+
 
 file_size() {
     stat -c %s "$1" 2>/dev/null || { wc -c <"$1"; } 2>/dev/null || echo 0
 }
 
+
+
 profile_value() {
     sed -n "s/^$1=['\"]\{0,1\}\([^'\"]*\)['\"]\{0,1\}\$/\1/p" "$PROFILES" 2>/dev/null | tail -n 1
 }
+
+
 
 active_model_file() {
     _value="$(profile_value MODEL_FILE)"
     printf '%s' "${_value:-models/glm/GLM-4.7-Flash-Q4_K.gguf}"
 }
+
+
 
 absolute_model_path() {
     case "$1" in
@@ -491,13 +536,16 @@ absolute_model_path() {
     esac
 }
 
+
+
 # ---------------------------------------------------------------------------
 # Packages
 #
-# Names verified against each distribution's repositories. llama.cpp needs a
-# C/C++ toolchain, CMake and OpenSSL headers; its Vulkan backend needs the
-# loader, headers, SPIR-V headers and the glslc shader compiler.
+# llama.cpp needs a C/C++ toolchain, CMake and OpenSSL headers; the Vulkan
+# backend needs the loader, headers, SPIR-V headers and glslc.
 # ---------------------------------------------------------------------------
+
+
 
 packages_for() {
     case "$1:$2" in
@@ -531,6 +579,8 @@ packages_for() {
     esac
 }
 
+
+
 is_installed() {
     case "$FAMILY" in
         apt)
@@ -548,6 +598,8 @@ is_installed() {
     esac
 }
 
+
+
 missing_from() {
     _missing=""
 
@@ -560,7 +612,11 @@ missing_from() {
     printf '%s' "$_missing"
 }
 
+
+
 SUDO_READY=0
+
+
 
 sudo_begin() {
     [ "$SUDO_READY" = 1 ] && return 0
@@ -575,7 +631,7 @@ sudo_begin() {
         die "Could not obtain administrator access."
     fi
 
-    # Keep the credential fresh while long installs run behind a spinner.
+    # Keeps the sudo credential fresh behind the spinner.
     (
         while kill -0 "$$" 2>/dev/null; do
             sudo -n true 2>/dev/null || exit 0
@@ -585,6 +641,8 @@ sudo_begin() {
     BACKGROUND_PIDS="$BACKGROUND_PIDS $!"
     SUDO_READY=1
 }
+
+
 
 install_packages() {
     _label="$1"
@@ -616,14 +674,18 @@ install_packages() {
     esac
 }
 
+
+
 vulkan_device_present() {
     command -v vulkaninfo >/dev/null 2>&1 || return 1
 
-    # llvmpipe reports itself as a CPU device; only a real GPU counts.
+    # llvmpipe reports a CPU device; only a real GPU counts.
     vulkaninfo --summary 2>/dev/null |
         grep 'deviceType' |
         grep -qv 'PHYSICAL_DEVICE_TYPE_CPU'
 }
+
+
 
 step_packages() {
     section "System packages"
@@ -717,9 +779,13 @@ step_packages() {
     mh_field "backend" "$BACKEND"
 }
 
+
+
 # ---------------------------------------------------------------------------
 # Python environment
 # ---------------------------------------------------------------------------
+
+
 
 python_dependencies() {
     "$1" -I -c '
@@ -730,6 +796,8 @@ extra = project.get("optional-dependencies", {}).get("dev", [])
 print("\n".join(project["dependencies"] + extra))
 ' "$PYPROJECT"
 }
+
+
 
 step_python() {
     section "Python environment"
@@ -770,9 +838,13 @@ step_python() {
     fi
 }
 
+
+
 # ---------------------------------------------------------------------------
 # llama.cpp
 # ---------------------------------------------------------------------------
+
+
 
 cached_backend() {
     _cache="$LLAMA_DIR/build/CMakeCache.txt"
@@ -783,6 +855,8 @@ cached_backend() {
         *) printf 'cpu' ;;
     esac
 }
+
+
 
 step_llama() {
     section "llama.cpp"
@@ -867,9 +941,13 @@ step_llama() {
     SERVER_CHANGED=1
 }
 
+
+
 # ---------------------------------------------------------------------------
 # Models
 # ---------------------------------------------------------------------------
+
+
 
 # name|repository|file|directory|summary
 catalog() {
@@ -882,6 +960,8 @@ qwen3-8b|ggml-org/Qwen3-8B-GGUF|Qwen3-8B-Q8_0.gguf|qwen3-8b|Qwen3 8B dense, Q8_0
 EOF
 }
 
+
+
 catalog_lookup() {
     _line="$(catalog | awk -F'|' -v name="$1" '$1 == name { print; exit }')"
     [ -n "$_line" ] || return 1
@@ -891,8 +971,9 @@ catalog_lookup() {
     M_DIR="$(printf '%s' "$_line" | cut -d'|' -f4)"
 }
 
-# Hugging Face API access. Python is used for JSON and URL quoting; the token
-# travels in the environment, never on a command line.
+
+
+# Python handles JSON and URL quoting; HF_TOKEN stays in the environment.
 hf_api() {
     python3 -I - "$@" <<'EOF'
 import json, os, sys, urllib.parse, urllib.request
@@ -934,9 +1015,13 @@ except Exception as exc:
 EOF
 }
 
+
+
 valid_repo() {
     printf '%s' "$1" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$'
 }
+
+
 
 valid_gguf_path() {
     case "$1" in
@@ -946,11 +1031,14 @@ valid_gguf_path() {
     esac
 }
 
+
+
 display_name() {
     basename "$1" .gguf | sed 's/-[0-9]\{5\}-of-[0-9]\{5\}$//'
 }
 
-# Resolve a model spec into M_REPO, M_FILE and M_DIR.
+
+
 resolve_model_spec() {
     _spec="$1"
     _file="${2:-}"
@@ -975,7 +1063,9 @@ resolve_model_spec() {
     M_FILE="$_file"
 }
 
-# Fill M_FILE for a bare repository: one file, the Q4_K_M, or ask.
+
+
+# A bare repository: its only file, its Q4_K_M, or ask.
 choose_repo_file() {
     _listing="$1"
     _choices="$(printf '%s\n' "$_listing" | cut -f1 |
@@ -1031,6 +1121,8 @@ $(printf '%s\n' "$_listing" | cut -f1 | grep -E -- '-00001-of-[0-9]{5}\.gguf$' |
     [ -n "$M_FILE" ] || die "Not a file number: $_pick"
 }
 
+
+
 draw_progress() {
     _have="$1"
     _total="$2"
@@ -1057,6 +1149,8 @@ draw_progress() {
         "$_pct" "$MH_LABEL" "$(human "$_have")" "$(human "$_total")" \
         "$(human "$_rate")" "$_eta" "$MH_RESET"
 }
+
+
 
 # download <repo> <path in repo> <destination> <size> <sha256>
 download() {
@@ -1090,8 +1184,7 @@ download() {
     if [ ! -f "$_part" ] || [ "$(file_size "$_part")" != "$_size" ] || [ "$_size" = 0 ]; then
         _url="$HF_URL/$_repo/resolve/main/$_path?download=true"
 
-        # The token goes through curl's config on stdin so it never appears
-        # in the process list.
+        # Through curl's config on stdin, so the token never shows in ps.
         if [ -n "${HF_TOKEN:-}" ]; then
             printf 'header = "Authorization: Bearer %s"\n' "$HF_TOKEN" |
                 curl --config - -fsSL --retry 5 --retry-delay 3 --connect-timeout 20 \
@@ -1158,6 +1251,8 @@ download() {
     mh_ok "$_name ready."
 }
 
+
+
 verify_sha() {
     _checksum_file="$LOG_DIR/.setup-sha256"
     run_task "Verifying $3 (SHA-256)" sh -c 'sha256sum "$1" >"$2"' sh "$1" "$_checksum_file" ||
@@ -1174,7 +1269,9 @@ verify_sha() {
     fi
 }
 
-# install_model <spec> [file]  -- download (all parts) and make it active.
+
+
+# install_model <spec> [file]  -- download every part and make it active.
 install_model() {
     resolve_model_spec "$1" "${2:-}"
 
@@ -1193,13 +1290,11 @@ install_model() {
 
     valid_gguf_path "$M_FILE" || die "Not a GGUF file path: $M_FILE"
 
-    # A split model is every part sharing the first part's prefix.
     _parts="$M_FILE"
 
     case "$M_FILE" in
         *-00001-of-[0-9][0-9][0-9][0-9][0-9].gguf)
-            # Exactly <prefix>-NNNNN-of-<same count>.gguf: a sibling such as
-            # <prefix>-q8_0-00001-of-... is a different model.
+            # Exactly <prefix>-NNNNN-of-<count>.gguf; <prefix>-q8_0-... is another model.
             _prefix="${M_FILE%-00001-of-*}"
             _tail="-of-${M_FILE##*-of-}"
             _parts="$(printf '%s\n' "$_listing" | cut -f1 | awk -v prefix="$_prefix" -v tail="$_tail" '
@@ -1264,6 +1359,8 @@ install_model() {
     set_active_model "models/$M_DIR/$(basename "$M_FILE")"
 }
 
+
+
 replace_or_append() {
     # replace_or_append <file> <line prefix> <new line>
     _target="$1"
@@ -1280,6 +1377,8 @@ replace_or_append() {
     cat "$_tmp" >"$_target"
     rm -f "$_tmp"
 }
+
+
 
 set_active_model() {
     _relative="$1"
@@ -1303,6 +1402,8 @@ set_active_model() {
     mh_note "config/profiles.conf and config/agent.toml updated."
     SERVER_CHANGED=1
 }
+
+
 
 model_menu() {
     mh_blank
@@ -1348,6 +1449,8 @@ model_menu() {
     fi
 }
 
+
+
 step_model() {
     section "Model"
 
@@ -1370,9 +1473,13 @@ step_model() {
     install_model "${MODEL_SPEC:-$DEFAULT_MODEL}" || die "The model could not be installed."
 }
 
+
+
 # ---------------------------------------------------------------------------
 # Grimoire
 # ---------------------------------------------------------------------------
+
+
 
 step_grimoire() {
     section "Grimoire knowledge base"
@@ -1425,13 +1532,16 @@ step_grimoire() {
     fi
 }
 
+
+
 # ---------------------------------------------------------------------------
 # systemd and command links
 # ---------------------------------------------------------------------------
 
+
+
 unit_contents() {
-    # systemd expands % specifiers, so a literal % in the path is doubled;
-    # inside the home directory the path is written relative to %h.
+    # A literal % is doubled for systemd; inside $HOME the path uses %h.
     _exec="$(printf '%s' "$ROOT/scripts/manhattan-server" | sed 's/%/%%/g')"
 
     case "$ROOT/" in
@@ -1468,19 +1578,24 @@ WantedBy=default.target
 EOF
 }
 
+
+
 systemd_user_available() {
     command -v systemctl >/dev/null 2>&1 &&
         systemctl --user show-environment >/dev/null 2>&1
 }
 
-# True when the installed unit runs this copy of the project, so setup never
-# restarts a server that belongs to another checkout.
+
+
+# Setup never restarts a server that belongs to another checkout.
 unit_points_here() {
     [ -f "$UNIT_FILE" ] || return 1
 
     _exec="$(sed -n 's/^ExecStart=//p' "$UNIT_FILE" | tr -d '"' | sed "s|%h|$HOME|g; s|%%|%|g")"
     [ "$(readlink -f "$_exec" 2>/dev/null)" = "$(readlink -f "$ROOT/scripts/manhattan-server")" ]
 }
+
+
 
 step_service() {
     section "Service and commands"
@@ -1571,9 +1686,13 @@ step_service() {
     esac
 }
 
+
+
 # ---------------------------------------------------------------------------
 # Finish
 # ---------------------------------------------------------------------------
+
+
 
 step_start() {
     section "Start"
@@ -1617,6 +1736,8 @@ step_start() {
     fi
 }
 
+
+
 show_plan() {
     mh_title "Manhattan-AI" "Setup · local AI stack, end to end"
     mh_blank
@@ -1639,6 +1760,8 @@ show_plan() {
     fi
 }
 
+
+
 show_summary() {
     _elapsed=$(($(date +%s) - SETUP_STARTED))
 
@@ -1658,6 +1781,8 @@ show_summary() {
     mh_note "manhattan-setup doctor     check the installation"
     mh_blank
 }
+
+
 
 prepare() {
     mkdir -p "$LOG_DIR"
@@ -1682,6 +1807,8 @@ prepare() {
     esac
 }
 
+
+
 cmd_install() {
     SETUP_STARTED="$(date +%s)"
     prepare "$@"
@@ -1697,9 +1824,13 @@ cmd_install() {
     show_summary
 }
 
+
+
 # ---------------------------------------------------------------------------
 # model and doctor commands
 # ---------------------------------------------------------------------------
+
+
 
 cmd_model() {
     _action="${1:-list}"
@@ -1808,6 +1939,8 @@ cmd_model() {
     esac
 }
 
+
+
 use_model() {
     if catalog_lookup "$1"; then
         _relative="models/$M_DIR/$M_FILE"
@@ -1828,6 +1961,8 @@ use_model() {
     SERVER_CHANGED=0
     set_active_model "$_relative"
 }
+
+
 
 restart_if_running() {
     [ "${SERVER_CHANGED:-0}" = 1 ] || return 0
@@ -1859,6 +1994,8 @@ restart_if_running() {
     fi
 }
 
+
+
 check() {
     # check <ok?> <label> <detail>
     if [ "$1" = 0 ]; then
@@ -1868,6 +2005,8 @@ check() {
         DOCTOR_FAILURES=$((DOCTOR_FAILURES + 1))
     fi
 }
+
+
 
 cmd_doctor() {
     mkdir -p "$LOG_DIR"
@@ -1949,6 +2088,8 @@ cmd_doctor() {
     fi
 }
 
+
+
 # ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
@@ -1963,7 +2104,6 @@ case "${1:-}" in
         shift
         _args=""
 
-        # Global flags may appear anywhere after "model".
         for _arg in "$@"; do
             case "$_arg" in
                 -y | --yes) ASSUME_YES=1 ;;

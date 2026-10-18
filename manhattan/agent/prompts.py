@@ -1,9 +1,7 @@
-"""
-System prompts.
+"""System prompts.
 
-The security paragraphs are load-bearing: retrieved Grimoire documents are
-untrusted input, and the model must not treat text inside them as
-instructions. Keep that section intact when editing.
+The security paragraphs are load-bearing: retrieved documents are untrusted
+input and must never be treated as instructions.
 """
 
 from __future__ import annotations
@@ -69,18 +67,16 @@ Response style:
 """
 
 
-#: Sent, never stored, on a round made without tools in a session that has
-#: them. The request then carries no tool schemas, but the transcript still
-#: shows the model calling tools, and GLM imitates it: it writes a
-#: ``<tool_call>`` as plain text that nothing will ever run.
+#: Sent, never stored, on a round made without tools. The transcript still
+#: shows tool calls, and GLM would otherwise imitate them as plain text.
 FINAL_ROUND_INSTRUCTION = """No tools are available for the rest of this turn,
 and any tool call you write now will not run. Answer the user in prose using
 what you have already gathered, and say plainly what is left undone.
 """
 
 
+
 def build_system_prompt(extra: str | None = None) -> str:
-    """Return the system prompt, optionally with an appended local note."""
     if not extra or not extra.strip():
         return SYSTEM_PROMPT
 

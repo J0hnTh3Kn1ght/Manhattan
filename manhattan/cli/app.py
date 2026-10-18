@@ -1,16 +1,9 @@
-"""
-The Manhattan terminal application.
-
-Wiring and policy only: the app owns the read-eval loop, the SIGINT policy
-and the lifetime of the terminal. All orchestration lives in
-:class:`manhattan.agent.Agent`, and all drawing lives in
-:class:`manhattan.cli.render.ConsoleRenderer`.
-"""
+"""The Manhattan terminal application: the read-eval loop, SIGINT policy and terminal lifetime."""
 
 from __future__ import annotations
 
-import argparse
-import signal
+from argparse import ArgumentParser, Namespace
+from signal import SIGINT, signal
 import sys
 from pathlib import Path
 from typing import Any, Sequence
@@ -22,13 +15,7 @@ from ..agent.prompts import SYSTEM_PROMPT
 from ..config import Config, ConfigError, apply_setting, load_config
 from ..security import SecurityViolation
 from workspace import Workspace
-from .commands import (
-    CommandContext,
-    CommandRegistry,
-    UnknownCommand,
-    build_registry,
-    report_unknown,
-)
+from .commands import CommandContext, CommandRegistry, UnknownCommand, build_registry, report_unknown
 from .history import SessionRecord, SessionStore, create_input_history
 from .input import InputSession
 from .render import MANHATTAN_THEME, ConsoleRenderer
@@ -36,34 +23,22 @@ from .approval import AutoDeny, ConsoleApproval
 from .terminal import terminal_guard
 
 
-class ManhattanApp:
-    """Interactive terminal front-end for the Manhattan agent."""
 
-    def __init__(
-        self,
-        config: Config,
-        console: Console | None = None,
-        config_path: Path | None = None,
-        cli_overrides: dict[str, str] | None = None,
-    ) -> None:
+
+
+class ManhattanApp:
+    def __init__(self, config: Config, console: Console | None = None, config_path: Path | None = None, cli_overrides: dict[str, str] | None = None) -> None:
         self.config = config
-        #: Where the config came from, so /reset reloads the same file
-        #: rather than rediscovering the defaults.
+        #: So /reset reloads the same file rather than the defaults.
         self.config_path = config_path
-        #: Settings given on the command line. Reapplied after a reload so
-        #: /reset does not quietly discard --debug or --no-color.
+        #: Reapplied after a reload so /reset keeps --debug and --no-color.
         self.cli_overrides = dict(cli_overrides or {})
         self.ui = ConsoleRenderer(config, console=console)
         self.commands: CommandRegistry = build_registry()
 
         self.transport = LlamaServerClient(config.model)
         self.tools = ToolRegistry(config.agent, workspace=self._build_workspace())
-        self.agent = Agent(
-            config,
-            self.transport,
-            self.tools,
-            system_prompt=SYSTEM_PROMPT,
-        )
+        self.agent = Agent(config, self.transport, self.tools, system_prompt=SYSTEM_PROMPT)
 
         self.sessions = SessionStore(config.history)
 
@@ -72,18 +47,14 @@ class ManhattanApp:
         self._turn_interrupts = 0
 
     def _build_workspace(self) -> Workspace | None:
-        """
-        Build the writable workspace, or None when writing is off.
+        """The writable workspace, or None when writing is off.
 
-        Returning None means the tools are never offered to the model, which
-        is different from offering them and refusing every call: the model
-        should not be told about a capability it does not have.
+        None means the tools are never offered, rather than offered and refused.
         """
         if not self.config.agent.workspace_enabled:
             return None
 
-        # A session that cannot ask must not write. Piped runs get AutoDeny
-        # rather than silent, unreviewed writes.
+        # A session that cannot ask must not write.
         if self.ui.interactive:
             policy = ConsoleApproval(self.ui.console, renderer=self.ui)
         else:
@@ -92,25 +63,14 @@ class ManhattanApp:
         return Workspace(approval=policy)
 
     def rebuild_tools(self) -> None:
-        """Rebuild the tool surface after the configuration was reloaded."""
         self.tools = ToolRegistry(self.config.agent, workspace=self._build_workspace())
         self.agent.tools = self.tools
 
     @property
     def input(self) -> InputSession:
-        """
-        The prompt, built on first use.
-
-        Constructing it touches stdin, which one-shot modes (``--status``,
-        ``--prompt``) have no reason to do.
-        """
+        """Built on first use: it touches stdin, which ``--status`` and ``--prompt`` must not."""
         if self._input is None:
-            self._input = InputSession(
-                self.config,
-                self.commands,
-                create_input_history(self.config.history),
-                context_hint=self._context_hint,
-            )
+            self._input = InputSession(self.config, self.commands, create_input_history(self.config.history), context_hint=self._context_hint)
 
         return self._input
 
@@ -125,15 +85,10 @@ class ManhattanApp:
         return f"ctx {stats.percent}%"
 
     def knowledge_status(self) -> tuple[bool, str]:
-        """
-        Summarize both knowledge sources for ``/status``.
-
-        Delegates to :meth:`KnowledgeBase.describe`, which owns the probe, so
-        this surface and the gateway CLI cannot disagree. Never raises.
-        """
+        """Summary of both knowledge sources for ``/status``. Never raises."""
         try:
             state = self.tools.knowledge_gateway.describe()
-        except Exception as exc:  # noqa: BLE001 - reported as status
+        except Exception as exc:  # noqa: BLE001
             return False, str(exc)
 
         local = state["local"]
@@ -146,13 +101,8 @@ class ManhattanApp:
         elif local["available_sources"]:
             parts.append("local not indexed")
 
-        parts.append(
-            "Grimoire available"
-            if grimoire["available"]
-            else f"Grimoire unavailable ({grimoire['detail']})"
-        )
+        parts.append("Grimoire available" if grimoire["available"] else f"Grimoire unavailable ({grimoire['detail']})")
 
-        # Either source alone is a usable state.
         return bool(local["indexed"] or grimoire["available"]), " · ".join(parts)
 
     def show_banner(self) -> None:
@@ -178,30 +128,13 @@ class ManhattanApp:
             ("Model", info.model or self.config.model.display_name),
             ("Backend", "llama-server" if info.reachable else "llama-server (offline)"),
             ("Endpoint", self.config.model.endpoint),
-            (
-                "Context",
-                f"{self.config.model.context_tokens} tokens · {stats.percent}% used",
-            ),
+            ("Context", f"{self.config.model.context_tokens} tokens · {stats.percent}% used"),
             ("Knowledge", detail if available else f"unavailable ({detail})"),
             ("Tools", f"{len(self.tools.names)} enabled: {', '.join(self.tools.names)}"),
-            (
-                "Session",
-                f"{len(self.agent.conversation.visible_messages())} messages · "
-                f"{self.agent.turns} turns",
-            ),
-            (
-                "Writing",
-                f"projects/ (approval required)"
-                if self.tools.workspace is not None
-                else "off (read-only)",
-            ),
+            ("Session", f"{len(self.agent.conversation.visible_messages())} messages · {self.agent.turns} turns"),
+            ("Writing", "projects/ (approval required)" if self.tools.workspace is not None else "off (read-only)"),
             ("Debug", "on" if self.config.debug else "off"),
-            (
-                "Persistence",
-                "session transcripts on"
-                if self.config.history.persist_session
-                else "off (nothing written to disk)",
-            ),
+            ("Persistence", "session transcripts on" if self.config.history.persist_session else "off (nothing written to disk)"),
         ]
 
         if not info.reachable and info.error:
@@ -230,22 +163,17 @@ class ManhattanApp:
             self.agent.cancel()
             return
 
-        # A second Ctrl+C means the operator wants out now.
         raise KeyboardInterrupt
 
     def run_turn(self, text: str) -> None:
-        """Run one agent turn with interruption handling."""
         self._turn_interrupts = 0
-        # A separate flag, because signal.signal legitimately returns None
-        # when no Python handler was installed, so None cannot mean "not
-        # installed".
+        # signal.signal may legitimately return None, so None cannot mean "not installed".
         installed = False
 
         try:
-            previous = signal.signal(signal.SIGINT, self._on_sigint)
+            previous = signal(SIGINT, self._on_sigint)
             installed = True
         except ValueError:
-            # Not on the main thread; fall back to KeyboardInterrupt only.
             pass
 
         turn = self.agent.run_turn(text)
@@ -257,15 +185,11 @@ class ManhattanApp:
             self.agent.cancel()
             self.ui.abort()
             self.ui.notice("Interrupted.")
-        except Exception as exc:  # noqa: BLE001 - last line of defence
-            # Nothing below should reach here; if it does, the operator gets
-            # a sentence rather than a traceback, and the session survives.
+        except Exception as exc:  # noqa: BLE001
+            # Last line of defence: a sentence instead of a traceback, and the session survives.
             self.agent.cancel()
             self.ui.abort()
-            self.ui.error(
-                "The turn failed unexpectedly.",
-                f"{type(exc).__name__}: {exc}",
-            )
+            self.ui.error("The turn failed unexpectedly.", f"{type(exc).__name__}: {exc}")
 
             if self.config.debug:
                 self.ui.console.print_exception()
@@ -275,7 +199,7 @@ class ManhattanApp:
 
             if installed:
                 try:
-                    signal.signal(signal.SIGINT, previous)
+                    signal(SIGINT, previous)
                 except (ValueError, TypeError):
                     pass
 
@@ -294,7 +218,7 @@ class ManhattanApp:
         except KeyboardInterrupt:
             self.ui.notice("Cancelled.")
             return False
-        except Exception as exc:  # noqa: BLE001 - a command must not crash the app
+        except Exception as exc:  # noqa: BLE001
             self.ui.error(f"/{command.name} failed.", f"{type(exc).__name__}: {exc}")
 
             if self.config.debug:
@@ -363,51 +287,28 @@ class ManhattanApp:
     # -- one-shot ------------------------------------------------------------
 
     def run_once(self, prompt: str) -> int:
-        """Run a single turn and exit. Used for scripted/non-interactive runs."""
         with terminal_guard():
             try:
                 self.run_turn(prompt)
             finally:
-                # Same teardown as the interactive loop, so a --prompt run
-                # with persistence on keeps its transcript.
                 self._shutdown()
 
         return 0
 
 
-def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        prog="manhattan",
-        description="Manhattan-AI local terminal agent.",
-    )
-    parser.add_argument(
-        "--config",
-        metavar="PATH",
-        help="Configuration file to load instead of the defaults.",
-    )
-    parser.add_argument(
-        "--debug",
-        action="store_true",
-        help="Start with developer output enabled.",
-    )
-    parser.add_argument(
-        "--no-color",
-        action="store_true",
-        help="Disable colour output.",
-    )
-    parser.add_argument(
-        "-p",
-        "--prompt",
-        metavar="TEXT",
-        help="Run a single prompt non-interactively and exit.",
-    )
-    parser.add_argument(
-        "--status",
-        action="store_true",
-        help="Print backend and knowledge status, then exit.",
-    )
+
+
+
+def _parse_args(argv: Sequence[str] | None) -> Namespace:
+    parser = ArgumentParser(prog="manhattan", description="Manhattan-AI local terminal agent.")
+    parser.add_argument("--config", metavar="PATH", help="Configuration file to load instead of the defaults.")
+    parser.add_argument("--debug", action="store_true", help="Start with developer output enabled.")
+    parser.add_argument("--no-color", action="store_true", help="Disable colour output.")
+    parser.add_argument("-p", "--prompt", metavar="TEXT", help="Run a single prompt non-interactively and exit.")
+    parser.add_argument("--status", action="store_true", help="Print backend and knowledge status, then exit.")
 
     return parser.parse_args(argv)
+
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -432,20 +333,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     for key, value in overrides.items():
         apply_setting(config, key, value)
 
-    console = Console(
-        theme=MANHATTAN_THEME,
-        no_color=not config.ui.color,
-        highlight=False,
-        soft_wrap=False,
-    )
+    console = Console(theme=MANHATTAN_THEME, no_color=not config.ui.color, highlight=False, soft_wrap=False)
 
     try:
-        app = ManhattanApp(
-            config,
-            console=console,
-            config_path=config_path,
-            cli_overrides=overrides,
-        )
+        app = ManhattanApp(config, console=console, config_path=config_path, cli_overrides=overrides)
     except SecurityViolation as exc:
         print(f"Refused: {exc}", file=sys.stderr)
         return 2

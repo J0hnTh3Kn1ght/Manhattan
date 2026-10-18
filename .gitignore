@@ -3,14 +3,13 @@
 /llama.cpp/
 /knowledge/offensive-security/grimoire/
 
-# Downloaded models and runtime logs. The folders themselves stay.
+# Downloaded models and logs; the folders themselves stay.
 /models/*
 !/models/.gitkeep
 /logs/*
 !/logs/.gitkeep
 
-# The operator's own projects, worked on by the agent. They have their own
-# repositories; only the folder is part of Manhattan.
+# Your projects keep their own repositories; only the folder is tracked.
 /projects/*
 !/projects/.gitkeep
 

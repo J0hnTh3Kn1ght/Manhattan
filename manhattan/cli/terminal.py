@@ -1,35 +1,33 @@
-"""
-Terminal state ownership.
+"""Terminal state recovery.
 
-The agent can be interrupted at any point, including in the middle of a live
-region or a partially written escape sequence. Everything that can leave the
-terminal in a strange state is escaped here, and the guard restores it on the
-way out -- including after an unhandled exception.
+A turn can be interrupted mid live region or mid escape sequence; the guard
+restores the terminal on the way out, including after an exception.
 """
 
 from __future__ import annotations
 
-import os
+from os import environ
 import sys
 from contextlib import contextmanager
 from typing import Iterator, TextIO
 
-# Cursor visible, wrap on, attributes reset, alternate screen off, and
-# bracketed paste off. Written directly rather than through a library so
-# recovery works even if the library that broke the state is mid-failure.
+# Cursor visible, wrap on, attributes reset, alternate screen and bracketed
+# paste off. Written raw so recovery does not depend on the broken library.
 _RESTORE = "\x1b[?25h\x1b[?7h\x1b[0m\x1b[?2004l"
+
 
 
 def supports_ansi(stream: TextIO | None = None) -> bool:
     stream = stream or sys.stdout
 
-    if os.environ.get("TERM") == "dumb":
+    if environ.get("TERM") == "dumb":
         return False
 
     try:
         return bool(stream.isatty())
     except (AttributeError, ValueError):
         return False
+
 
 
 def restore(stream: TextIO | None = None) -> None:
@@ -46,9 +44,9 @@ def restore(stream: TextIO | None = None) -> None:
         pass
 
 
+
 @contextmanager
 def terminal_guard(stream: TextIO | None = None) -> Iterator[None]:
-    """Restore terminal state on exit, however the block ends."""
     try:
         yield
     finally:

@@ -1,39 +1,28 @@
-"""
-Write approval.
+"""Write approval.
 
-Every write is proposed, never performed directly. The agent builds a
-:class:`WriteRequest`, an :class:`ApprovalPolicy` decides, and only then
-does anything reach the disk.
-
-This exists because the agent reads *untrusted* documents: a Grimoire
-corpus is third-party material, and prompt injection inside one of those
-documents is a real input. Without writes there is no consequence to that.
-With writes there is a chain -- malicious document, model, file on disk --
-and a human looking at the diff is what breaks it.
-
-The policy is an interface, so the agent core stays free of terminal code
-and tests can approve without a keyboard.
+Every write is proposed as a :class:`WriteRequest` and reaches disk only if
+an :class:`ApprovalPolicy` allows it. The agent reads untrusted documents;
+a human reading the diff is what breaks the chain from injected text to file.
 """
 
 from __future__ import annotations
 
-import difflib
+from difflib import unified_diff
 from dataclasses import dataclass, field
 from typing import Protocol
 
 
+
+
+
 @dataclass(frozen=True)
 class WriteRequest:
-    """A proposed write, with everything needed to judge it."""
-
     project: str
     path: str
     content: str
-    #: Existing content, or None when the file would be created.
+    #: None when the file would be created.
     previous: str | None = None
-    _diffs: dict[int, tuple[str, ...]] = field(
-        default_factory=dict, init=False, repr=False, compare=False
-    )
+    _diffs: dict[int, tuple[str, ...]] = field(default_factory=dict, init=False, repr=False, compare=False)
 
     @property
     def is_new(self) -> bool:
@@ -48,12 +37,7 @@ class WriteRequest:
         return len(self.content.encode("utf-8"))
 
     def diff(self, context: int = 3) -> tuple[str, ...]:
-        """
-        Unified diff of the change.
-
-        Cached per request: the approval prompt asks for the diff, the
-        summary and possibly the full view, each over up to 256KB.
-        """
+        """Unified diff of the change, cached per request."""
         cached = self._diffs.get(context)
 
         if cached is None:
@@ -61,14 +45,7 @@ class WriteRequest:
             after = self.content.splitlines()
             label = f"{self.project}/{self.path}"
             cached = tuple(
-                difflib.unified_diff(
-                    before,
-                    after,
-                    fromfile=f"a/{label}" if not self.is_new else "/dev/null",
-                    tofile=f"b/{label}",
-                    lineterm="",
-                    n=context,
-                )
+                unified_diff(before, after, fromfile=f"a/{label}" if not self.is_new else "/dev/null", tofile=f"b/{label}", lineterm="", n=context)
             )
             self._diffs[context] = cached
 
@@ -77,8 +54,7 @@ class WriteRequest:
     def summary(self) -> str:
         added = removed = 0
 
-        # Skip the ---/+++ file header: a changed line can itself start
-        # with "--" (an SQL comment, a Markdown rule) and must still count.
+        # Skip the ---/+++ header: a changed line may itself start with "--".
         for line in self.diff(context=0)[2:]:
             if line.startswith("+"):
                 added += 1
@@ -89,10 +65,11 @@ class WriteRequest:
         return f"{state}, +{added} -{removed}"
 
 
+
+
+
 @dataclass(frozen=True)
 class WriteDecision:
-    """The answer to a :class:`WriteRequest`."""
-
     approved: bool
     reason: str = ""
 
@@ -105,27 +82,28 @@ class WriteDecision:
         return cls(approved=False, reason=reason)
 
 
-class ApprovalPolicy(Protocol):
-    """Decides whether a proposed write happens."""
 
-    def review(self, request: WriteRequest) -> WriteDecision:
-        ...
+
+
+class ApprovalPolicy(Protocol):
+    def review(self, request: WriteRequest) -> WriteDecision: ...
+
+
+
 
 
 class DenyAll:
-    """
-    Refuse every write.
-
-    The default everywhere in the core. A front-end that has not built a way
-    to show the operator a diff must not be able to write by omission.
-    """
+    """Refuse every write. The core default, so no front-end can write by omission."""
 
     def review(self, request: WriteRequest) -> WriteDecision:
         return WriteDecision.deny("No approval policy is configured.")
 
 
+
+
+
 class AllowAll:
-    """Approve every write. For tests and non-interactive runs only."""
+    """Approve every write. For tests only."""
 
     def __init__(self) -> None:
         self.reviewed: list[WriteRequest] = []

@@ -1,9 +1,5 @@
 #!/bin/sh
-# Manhattan-AI local model server.
-#
-# Started by the manhattan-ai@<profile>.service unit, or run directly for
-# debugging. Every path is derived from this script's own location, so the
-# project directory can be moved or renamed without editing anything here.
+# Manhattan-AI local model server, started by manhattan-ai@<profile>.service.
 set -eu
 
 SELF="$0"
@@ -19,6 +15,8 @@ ROOT="$(CDPATH='' cd -- "$(dirname -- "$SELF")/.." && pwd)"
 CONFIG="$ROOT/config/profiles.conf"
 LLAMA_SERVER="$ROOT/llama.cpp/build/bin/llama-server"
 
+
+
 require_file() {
     if [ ! -f "$1" ]; then
         mh_fail "$2"
@@ -27,6 +25,8 @@ require_file() {
     fi
 }
 
+
+
 require_executable() {
     if [ ! -x "$1" ]; then
         mh_fail "$2"
@@ -34,6 +34,8 @@ require_executable() {
         exit 1
     fi
 }
+
+
 
 require_file "$CONFIG" "Configuration file not found."
 
@@ -64,8 +66,7 @@ SERVER_PORT="${SERVER_PORT:-8080}"
 CTX_SIZE="${CTX_SIZE:-8192}"
 THREADS="${THREADS:-12}"
 
-# The active model, relative to the project unless absolute. Set by
-# manhattan-setup when a model is installed or selected.
+# Relative to the project unless absolute. Written by manhattan-setup.
 MODEL_FILE="${MODEL_FILE:-models/glm/GLM-4.7-Flash-Q4_K.gguf}"
 
 case "$MODEL_FILE" in
@@ -73,8 +74,7 @@ case "$MODEL_FILE" in
     *) MODEL="$ROOT/$MODEL_FILE" ;;
 esac
 
-# Manhattan is local-only. Binding anywhere but loopback would expose the
-# model to the network, so it is refused here as well as in the agent.
+# Binding beyond loopback would expose the model to the network.
 case "$SERVER_HOST" in
     127.0.0.1 | ::1 | localhost) ;;
     *)

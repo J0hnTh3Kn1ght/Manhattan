@@ -1,16 +1,7 @@
 #!/bin/sh
-# Rebuild Manhattan's knowledge indexes.
-#
-# Two independent sources, indexed separately:
-#
-#   local     your own documents in knowledge/<folder>/, indexed by
-#             Manhattan itself. Files are never moved, never copied, and
-#             never registered with Grimoire.
-#   grimoire  the Grimoire corpus, indexed by Grimoire.
-#
-# Nothing indexes automatically, and the agent cannot do it: Manhattan's
-# tools are read-only by design, so new knowledge reaches the model only
-# when a human runs this.
+# Rebuild Manhattan's knowledge indexes: local documents in knowledge/<folder>/
+# (indexed by Manhattan) and the Grimoire corpus (indexed by Grimoire).
+# Nothing indexes automatically, and the agent cannot.
 set -eu
 
 SELF="$0"
@@ -23,10 +14,10 @@ ROOT="$(CDPATH='' cd -- "$(dirname -- "$SELF")/.." && pwd)"
 
 . "$ROOT/scripts/lib/manhattan-ui.sh"
 
-# One setting, not two negations: --local and --grimoire used to each
-# disable the other, so passing both indexed nothing and still exited 0.
 SOURCE=both
 FORCE=0
+
+
 
 usage() {
     printf 'Usage: knowledge-index [--local | --grimoire] [--force]\n\n'
@@ -35,6 +26,8 @@ usage() {
     printf '  --force      Full rebuild, ignoring change detection.\n\n'
     printf 'With no source flag, both are indexed.\n'
 }
+
+
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -144,7 +137,6 @@ if [ "$SOURCE" = "both" ] || [ "$SOURCE" = "grimoire" ]; then
     fi
 
     if [ -z "$GRIMOIRE" ]; then
-        # Grimoire is optional: local knowledge works without it.
         mh_warn "Grimoire is not installed; skipping its index."
         mh_note "Install it with: pipx install grimoire-docs"
     else

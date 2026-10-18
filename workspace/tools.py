@@ -1,19 +1,8 @@
-"""
-Workspace tool definitions and dispatch.
-
-Three capabilities, all scoped to ``projects/``:
-
-    workspace_list(project?)
-    workspace_read(project, path)
-    workspace_write(project, path, content)
-
-There is no delete and no execute. Writing a file is the whole of what the
-agent gained; it still cannot run anything.
-"""
+"""Workspace tools, scoped to ``projects/``: list, read and write. No delete, no execute."""
 
 from __future__ import annotations
 
-import json
+from json import dumps
 from typing import Any
 
 from .errors import WorkspaceError, WorkspaceRefused, WriteDenied
@@ -31,15 +20,7 @@ WORKSPACE_TOOLS: list[dict[str, Any]] = [
             ),
             "parameters": {
                 "type": "object",
-                "properties": {
-                    "project": {
-                        "type": "string",
-                        "description": (
-                            "Project name. Omit to list the available "
-                            "projects."
-                        ),
-                    },
-                },
+                "properties": {"project": {"type": "string", "description": "Project name. Omit to list the available projects."}},
                 "required": [],
                 "additionalProperties": False,
             },
@@ -49,19 +30,12 @@ WORKSPACE_TOOLS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "workspace_read",
-            "description": (
-                "Read a file from one of the operator's projects. Always "
-                "read a file before rewriting it, so your version keeps what "
-                "is already there."
-            ),
+            "description": "Read a file from one of the operator's projects. Always read a file before rewriting it, so your version keeps what is already there.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "project": {"type": "string", "description": "Project name."},
-                    "path": {
-                        "type": "string",
-                        "description": "File path relative to the project root.",
-                    },
+                    "path": {"type": "string", "description": "File path relative to the project root."},
                 },
                 "required": ["project", "path"],
                 "additionalProperties": False,
@@ -82,14 +56,8 @@ WORKSPACE_TOOLS: list[dict[str, Any]] = [
                 "type": "object",
                 "properties": {
                     "project": {"type": "string", "description": "Project name."},
-                    "path": {
-                        "type": "string",
-                        "description": "File path relative to the project root.",
-                    },
-                    "content": {
-                        "type": "string",
-                        "description": "The complete new contents of the file.",
-                    },
+                    "path": {"type": "string", "description": "File path relative to the project root."},
+                    "content": {"type": "string", "description": "The complete new contents of the file."},
                 },
                 "required": ["project", "path", "content"],
                 "additionalProperties": False,
@@ -99,14 +67,11 @@ WORKSPACE_TOOLS: list[dict[str, Any]] = [
 ]
 
 
-class WorkspaceToolDispatcher:
-    """
-    Dispatches the workspace tools.
 
-    Mirrors :class:`knowledge.tools.KnowledgeToolDispatcher`: it answers in
-    JSON, never raises for ordinary failures, and holds no capability beyond
-    the three tools above.
-    """
+
+
+class WorkspaceToolDispatcher:
+    """Answers in JSON and never raises for ordinary failures."""
 
     def __init__(self, workspace: Workspace | None = None) -> None:
         self.workspace = workspace if workspace is not None else Workspace()
@@ -125,12 +90,8 @@ class WorkspaceToolDispatcher:
             return self._error(f"Unknown tool: {name}")
 
         except WriteDenied as exc:
-            # Tell the model plainly: retrying the identical write is not
-            # going to be approved either.
-            return self._error(
-                f"Write declined ({str(exc).rstrip('.')}). Do not retry the "
-                "same change; ask what they would prefer instead."
-            )
+            # Retrying the identical write would be declined again.
+            return self._error(f"Write declined ({str(exc).rstrip('.')}). Do not retry the same change; ask what they would prefer instead.")
         except (WorkspaceError, WorkspaceRefused, ValueError, TypeError) as exc:
             return self._error(str(exc))
 
@@ -140,18 +101,9 @@ class WorkspaceToolDispatcher:
         project = arguments.get("project")
 
         if project in (None, ""):
-            return json.dumps(
-                {"projects": list(self.workspace.projects())},
-                ensure_ascii=False,
-            )
+            return dumps({"projects": list(self.workspace.projects())}, ensure_ascii=False)
 
-        return json.dumps(
-            {
-                "project": project,
-                "files": self.workspace.list_files(project),
-            },
-            ensure_ascii=False,
-        )
+        return dumps({"project": project, "files": self.workspace.list_files(project)}, ensure_ascii=False)
 
     def _read(self, arguments: dict[str, Any]) -> str:
         project = arguments.get("project")
@@ -159,15 +111,7 @@ class WorkspaceToolDispatcher:
 
         content = self.workspace.read(project, path)
 
-        return json.dumps(
-            {
-                "project": project,
-                "path": path,
-                "content": content,
-                "content_chars": len(content),
-            },
-            ensure_ascii=False,
-        )
+        return dumps({"project": project, "path": path, "content": content, "content_chars": len(content)}, ensure_ascii=False)
 
     def _write(self, arguments: dict[str, Any]) -> str:
         project = arguments.get("project")
@@ -179,7 +123,7 @@ class WorkspaceToolDispatcher:
 
         result = self.workspace.write(project, path, content)
 
-        return json.dumps(
+        return dumps(
             {
                 "project": result.project,
                 "path": result.path,
@@ -193,4 +137,4 @@ class WorkspaceToolDispatcher:
 
     @staticmethod
     def _error(message: str) -> str:
-        return json.dumps({"error": message}, ensure_ascii=False)
+        return dumps({"error": message}, ensure_ascii=False)

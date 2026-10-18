@@ -1,10 +1,5 @@
 #!/bin/sh
-# Start the local Grimoire knowledge server.
-#
-# Grimoire is independent of the model server on purpose: the agent runs
-# without it (knowledge tools report the base as unavailable and the turn
-# continues), and it serves its web UI whether or not the AI is running.
-# Start it when you intend to work with the knowledge base.
+# Start the local Grimoire knowledge server. The agent runs without it.
 set -eu
 
 SELF="$0"
@@ -24,11 +19,15 @@ PID_FILE="$LOG_DIR/grimoire.pid"
 READY_TIMEOUT="${GRIMOIRE_READY_TIMEOUT:-30}"
 FOREGROUND=0
 
+
+
 usage() {
     printf 'Usage: grimoire-start [--foreground]\n\n'
     printf '  --foreground  Run attached to this terminal instead of detaching.\n\n'
     printf 'Detached output goes to logs/grimoire.log. Stop it with grimoire-stop.\n'
 }
+
+
 
 case "${1:-}" in
     -h | --help)
@@ -50,10 +49,7 @@ esac
 # ---------------------------------------------------------------------------
 # Address
 #
-# The Knowledge Gateway refuses to talk to anything but its configured
-# loopback endpoint, so the address is read from that module rather than
-# restated here. A second copy of the port is a bug waiting to happen: the
-# server would come up somewhere the gateway will not follow.
+# Read from the gateway's own config, the only endpoint it accepts.
 # ---------------------------------------------------------------------------
 
 HOST="127.0.0.1"
@@ -65,10 +61,8 @@ else
     PYTHON="${PYTHON:-python3}"
 fi
 
-# -P keeps the current directory off sys.path. Without it the address would
-# depend on where the script was invoked from: a stray knowledge/ package in
-# the working directory would win over this project's, and the server would
-# bind somewhere the gateway will not follow.
+# -P keeps the working directory off sys.path, so a stray knowledge/ package
+# there cannot change the address.
 resolved="$(
     PYTHONPATH="$ROOT" "$PYTHON" -P -c 'from knowledge.gateway.config import ALLOWED_HOST, ALLOWED_PORT
 print(ALLOWED_HOST)
@@ -118,9 +112,13 @@ fi
 # Readiness
 # ---------------------------------------------------------------------------
 
+
+
 has_http_client() {
     command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1
 }
+
+
 
 probe() {
     if command -v curl >/dev/null 2>&1; then
@@ -129,6 +127,8 @@ probe() {
         wget -q -T 2 -O /dev/null "${ENDPOINT}/" >/dev/null 2>&1
     fi
 }
+
+
 
 running_pid() {
     if [ -f "$PID_FILE" ]; then
@@ -142,6 +142,8 @@ running_pid() {
 
     return 1
 }
+
+
 
 mh_title "Grimoire" "Local knowledge server"
 mh_field "endpoint" "$ENDPOINT"
@@ -168,15 +170,12 @@ fi
 
 mkdir -p "$LOG_DIR"
 
-# The log is appended to across runs, so remember where this one starts:
-# reporting a failure with lines left over from a previous attempt sends the
-# reader after the wrong error.
+# The log is appended across runs; failures report only this run's lines.
 log_offset="$(wc -c <"$LOG_FILE" 2>/dev/null || echo 0)"
 
 mh_step "Starting the knowledge server..."
 
-# setsid detaches from this terminal so the server outlives the shell that
-# started it -- the failure mode of running `grimoire serve` by hand.
+# setsid detaches the server so it outlives this terminal.
 if command -v setsid >/dev/null 2>&1; then
     setsid "$GRIMOIRE" serve --host "$HOST" --port "$PORT" \
         >>"$LOG_FILE" 2>&1 &

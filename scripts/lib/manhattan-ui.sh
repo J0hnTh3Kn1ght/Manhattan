@@ -1,23 +1,14 @@
 # Manhattan-AI shared terminal presentation.
 #
-# POSIX sh. Source this file; do not execute it.
-#
-# The palette matches the Manhattan agent CLI so the shell tools and the
-# agent read as one product:
-#
-#   blue    identity, headings, values
-#   grey    labels and secondary detail
-#   green   success
-#   red     failure
-#   yellow  warnings
-#
-# Colour switches itself off when stdout is not a terminal (under systemd,
-# in a pipe), when TERM is dumb, when NO_COLOR is set, or when
-# MANHATTAN_COLOR=0.
+# POSIX sh. Source this file; do not execute it. The palette matches the
+# agent CLI. Colour turns off when stdout is not a terminal, TERM is dumb,
+# NO_COLOR is set, or MANHATTAN_COLOR=0.
 
 # ---------------------------------------------------------------------------
 # Palette
 # ---------------------------------------------------------------------------
+
+
 
 mh_colour_wanted() {
     if [ -n "${NO_COLOR+x}" ]; then
@@ -41,6 +32,8 @@ mh_colour_wanted() {
     return 0
 }
 
+
+
 _mh_colour_depth() {
     if command -v tput >/dev/null 2>&1; then
         tput colors 2>/dev/null || echo 8
@@ -48,6 +41,8 @@ _mh_colour_depth() {
         echo 8
     fi
 }
+
+
 
 MH_RESET=''
 MH_TITLE=''
@@ -61,7 +56,6 @@ if mh_colour_wanted; then
     _mh_depth="$(_mh_colour_depth)"
 
     if [ "${_mh_depth:-8}" -ge 256 ] 2>/dev/null; then
-        # DeepSkyBlue1 / SteelBlue1 / grey / muted green, red, gold.
         MH_TITLE="$(printf '\033[1;38;5;39m')"
         MH_ACCENT="$(printf '\033[38;5;75m')"
         MH_LABEL="$(printf '\033[38;5;245m')"
@@ -85,10 +79,8 @@ fi
 # ---------------------------------------------------------------------------
 # Status marks
 #
-# Written as literal characters rather than printf escapes: dash's printf
-# understands octal but not \xNN, so hex escapes would print verbatim. A
-# non-UTF-8 locale falls back to ASCII so the output stays legible over a
-# plain terminal.
+# Literal characters, because dash's printf does not understand \xNN.
+# A non-UTF-8 locale falls back to ASCII.
 # ---------------------------------------------------------------------------
 
 _mh_charmap="$(locale charmap 2>/dev/null || printf 'ANSI_X3.4-1968')"
@@ -111,9 +103,10 @@ unset _mh_charmap
 # ---------------------------------------------------------------------------
 # Output helpers
 #
-# Values are passed as printf arguments, never interpolated into the format
-# string, so a value containing a percent sign cannot become a directive.
+# Values are printf arguments, never part of the format string.
 # ---------------------------------------------------------------------------
+
+
 
 # mh_title <text> [subtitle]
 mh_title() {
@@ -124,34 +117,48 @@ mh_title() {
     fi
 }
 
-# mh_field <label> <value>  -- aligned two-column detail, as in /status
+
+
+# mh_field <label> <value>  -- aligned two-column detail
 mh_field() {
     printf '  %s%-14s%s %s%s%s\n' \
         "$MH_LABEL" "$1" "$MH_RESET" \
         "$MH_ACCENT" "$2" "$MH_RESET"
 }
 
-# mh_step <text>  -- work starting, mirrors the agent's tool indicator
+
+
+# mh_step <text>  -- work starting
 mh_step() {
     printf '%s%s%s %s\n' "$MH_ACCENT" "$MH_MARK_STEP" "$MH_RESET" "$1"
 }
+
+
 
 mh_ok() {
     printf '%s%s%s %s\n' "$MH_OK" "$MH_MARK_OK" "$MH_RESET" "$1"
 }
 
+
+
 mh_fail() {
     printf '%s%s %s%s\n' "$MH_FAIL" "$MH_MARK_FAIL" "$1" "$MH_RESET" >&2
 }
+
+
 
 mh_warn() {
     printf '%s! %s%s\n' "$MH_WARN" "$1" "$MH_RESET" >&2
 }
 
-# mh_note <text>  -- indented secondary line, used under ok/fail/warn
+
+
+# mh_note <text>  -- indented secondary line
 mh_note() {
     printf '  %s%s%s\n' "$MH_LABEL" "$1" "$MH_RESET"
 }
+
+
 
 mh_blank() {
     printf '\n'
