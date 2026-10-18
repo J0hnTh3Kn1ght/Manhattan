@@ -1,0 +1,26 @@
+[project]
+name = "manhattan-ai"
+version = "0.2.0"
+description = "Local-first terminal agent for Manhattan-AI"
+requires-python = ">=3.11"
+dependencies = [
+    "prompt_toolkit>=3.0.43",
+    "rich>=13.7",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+manhattan = "manhattan.cli.app:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["manhattan", "manhattan.agent", "manhattan.cli", "knowledge", "knowledge.gateway"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

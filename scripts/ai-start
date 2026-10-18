@@ -1,0 +1,152 @@
+#!/bin/sh
+# Start the local Manhattan-AI model server.
+set -eu
+
+SELF="$0"
+
+if command -v readlink >/dev/null 2>&1; then
+    SELF="$(readlink -f -- "$0" 2>/dev/null || printf '%s' "$0")"
+fi
+
+ROOT="$(CDPATH='' cd -- "$(dirname -- "$SELF")/.." && pwd)"
+
+. "$ROOT/scripts/lib/manhattan-ui.sh"
+
+CONFIG="$ROOT/config/profiles.conf"
+
+# How long to wait for the model to finish loading before giving up on the
+# readiness check. Loading is disk-bound and takes ~10-20s on this hardware.
+READY_TIMEOUT="${MANHATTAN_READY_TIMEOUT:-120}"
+
+usage() {
+    printf 'Usage: ai-start [standard|safe|performance]\n\n'
+    printf '  standard     balanced VRAM headroom (default)\n'
+    printf '  safe         more headroom, lower performance\n'
+    printf '  performance  less headroom, higher performance\n'
+}
+
+case "${1:-}" in
+    -h | --help)
+        usage
+        exit 0
+        ;;
+esac
+
+PROFILE="${1:-standard}"
+
+case "$PROFILE" in
+    standard | safe | performance) ;;
+    *)
+        mh_fail "Unknown profile: $PROFILE"
+        mh_blank
+        usage
+        exit 1
+        ;;
+esac
+
+SERVICE="manhattan-ai@${PROFILE}.service"
+
+if [ -f "$CONFIG" ]; then
+    # shellcheck disable=SC1090
+    . "$CONFIG"
+fi
+
+SERVER_HOST="${SERVER_HOST:-127.0.0.1}"
+SERVER_PORT="${SERVER_PORT:-8080}"
+ENDPOINT="http://${SERVER_HOST}:${SERVER_PORT}"
+
+if ! systemctl --user cat manhattan-ai@.service >/dev/null 2>&1; then
+    mh_fail "The manhattan-ai@.service unit is not installed."
+    mh_note "Expected at ~/.config/systemd/user/manhattan-ai@.service"
+    exit 1
+fi
+
+# Relocation guard: the unit stores an absolute ExecStart, so a moved or
+# duplicated checkout can silently start a different copy of the project.
+check_unit_path() {
+    unit_path="$(
+        systemctl --user show -p ExecStart --value "$SERVICE" 2>/dev/null |
+            sed -n 's/.*path=\([^ ;]*\).*/\1/p' |
+            head -n 1
+    )"
+
+    [ -n "$unit_path" ] || return 0
+
+    resolved_unit="$(readlink -f -- "$unit_path" 2>/dev/null || printf '%s' "$unit_path")"
+    expected="$ROOT/scripts/manhattan-server"
+    resolved_expected="$(readlink -f -- "$expected" 2>/dev/null || printf '%s' "$expected")"
+
+    [ "$resolved_unit" != "$resolved_expected" ] || return 0
+
+    mh_warn "The systemd unit points at a different copy of Manhattan-AI."
+    mh_note "unit:    $resolved_unit"
+    mh_note "project: $resolved_expected"
+    mh_note "To repoint it, set ExecStart in"
+    mh_note "~/.config/systemd/user/manhattan-ai@.service, then run:"
+    mh_note "systemctl --user daemon-reload"
+    mh_blank
+}
+
+has_http_client() {
+    command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1
+}
+
+probe_health() {
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsS -m 2 "${ENDPOINT}/health" >/dev/null 2>&1
+    else
+        wget -q -T 2 -O /dev/null "${ENDPOINT}/health" >/dev/null 2>&1
+    fi
+}
+
+mh_title "Manhattan-AI" "Local model server"
+mh_field "profile" "$PROFILE"
+mh_field "endpoint" "$ENDPOINT"
+mh_blank
+
+check_unit_path
+
+if systemctl --user is-active --quiet "$SERVICE"; then
+    mh_ok "Already running."
+    mh_note "Connect with: manhattan-agent"
+    exit 0
+fi
+
+mh_step "Starting the model server..."
+
+if ! systemctl --user start "$SERVICE"; then
+    mh_fail "systemd could not start $SERVICE"
+    mh_note "Inspect it with: systemctl --user status $SERVICE"
+    exit 1
+fi
+
+if ! has_http_client; then
+    mh_ok "Service started."
+    mh_note "No HTTP client available to confirm the model finished loading."
+    exit 0
+fi
+
+started="$(date +%s)"
+elapsed=0
+
+while [ "$elapsed" -lt "$READY_TIMEOUT" ]; do
+    if probe_health; then
+        mh_ok "Ready in ${elapsed}s."
+        mh_note "Connect with: manhattan-agent"
+        exit 0
+    fi
+
+    if ! systemctl --user is-active --quiet "$SERVICE"; then
+        mh_fail "The server stopped while loading."
+        mh_note "Inspect it with: systemctl --user status $SERVICE"
+        exit 1
+    fi
+
+    sleep 1
+    elapsed=$(( $(date +%s) - started ))
+done
+
+mh_warn "Still loading after ${READY_TIMEOUT}s."
+mh_note "The service is running; check progress with:"
+mh_note "journalctl --user -u $SERVICE -f"
+exit 0

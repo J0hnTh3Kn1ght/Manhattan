@@ -1,0 +1,68 @@
+# Manhattan-AI agent configuration.
+#
+# Loaded first; ~/.config/manhattan/agent.toml overrides it, and environment
+# variables (MANHATTAN_*) override both. /config set changes values for the
+# current session, /config save writes them to the user file.
+#
+# The endpoint must stay on the loopback interface: Manhattan is local-only
+# and refuses to start otherwise.
+
+debug = false
+
+[model]
+endpoint = "http://127.0.0.1:8080"
+# Name sent in the request body. llama-server serves whatever model it was
+# started with, so this is only a label.
+name = "local"
+display_name = "GLM-4.7-Flash-Q4_K"
+# Must match llama-server's --ctx-size for the context meter to be accurate.
+context_tokens = 32768
+# Reasoning and a whole-file workspace_write both count against this, so
+# 2048 cut large writes short.
+max_output_tokens = 8192
+temperature = 0.2
+top_p = 0.95
+request_timeout = 600.0
+connect_timeout = 5.0
+
+[agent]
+# Maximum tool rounds per turn before the model must answer without tools.
+max_tool_rounds = 10
+# Sized for a 32768-token context window. Each tool result is additionally
+# capped by the room actually left in the conversation, so these are
+# ceilings. Raise them together with model.context_tokens (and CTX_SIZE in
+# profiles.conf) if you run llama-server with a larger window.
+tool_result_max_chars = 16000
+search_limit = 5
+read_chars = 12000
+context_warn_ratio = 0.85
+
+# Lets the agent write files in projects/. Off by default.
+#
+# When on, the model gains workspace_list, workspace_read and
+# workspace_write. Writes are confined to projects/<folder>/, refuse
+# symlinks, .git, secrets and binaries, and every one is shown to you as a
+# diff that you approve before anything is saved. The previous version is
+# kept so a change can be undone.
+#
+# Writing is not executing: the agent still has no shell and cannot run
+# what it writes. The approval step is the real protection -- the agent
+# reads untrusted third-party documents, and you seeing the exact content
+# before it lands is what stops one of them from becoming a file.
+workspace_enabled = true
+
+[ui]
+markdown = true
+color = true
+spinner = true
+context_meter = true
+tool_details = true
+stream_tail_lines = 8
+
+[history]
+# Both off by default: prompts and transcripts are conversation content and
+# are not written to disk unless you ask for it. When enabled, files are
+# local, owner-only, and never leave the machine.
+persist_input = false
+persist_session = false
+max_input_entries = 1000

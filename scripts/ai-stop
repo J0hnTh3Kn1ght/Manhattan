@@ -1,0 +1,73 @@
+#!/bin/sh
+# Stop the local Manhattan-AI model server.
+set -eu
+
+SELF="$0"
+
+if command -v readlink >/dev/null 2>&1; then
+    SELF="$(readlink -f -- "$0" 2>/dev/null || printf '%s' "$0")"
+fi
+
+ROOT="$(CDPATH='' cd -- "$(dirname -- "$SELF")/.." && pwd)"
+
+. "$ROOT/scripts/lib/manhattan-ui.sh"
+
+PROFILES="standard safe performance"
+
+usage() {
+    printf 'Usage: ai-stop [standard|safe|performance]\n\n'
+    printf 'With no argument, every Manhattan-AI profile is stopped.\n'
+}
+
+case "${1:-}" in
+    -h | --help)
+        usage
+        exit 0
+        ;;
+    "") ;;
+    standard | safe | performance)
+        PROFILES="$1"
+        ;;
+    *)
+        mh_fail "Unknown profile: $1"
+        mh_blank
+        usage
+        exit 1
+        ;;
+esac
+
+mh_title "Manhattan-AI" "Local model server"
+
+stopped=""
+failed=""
+
+for profile in $PROFILES; do
+    service="manhattan-ai@${profile}.service"
+
+    if ! systemctl --user is-active --quiet "$service"; then
+        continue
+    fi
+
+    mh_step "Stopping $profile..."
+
+    if systemctl --user stop "$service"; then
+        stopped="$stopped $profile"
+    else
+        failed="$failed $profile"
+    fi
+done
+
+mh_blank
+
+if [ -n "$failed" ]; then
+    mh_fail "Could not stop:${failed}"
+    mh_note "Inspect with: systemctl --user status manhattan-ai@<profile>.service"
+    exit 1
+fi
+
+if [ -z "$stopped" ]; then
+    mh_ok "Nothing was running."
+    exit 0
+fi
+
+mh_ok "Stopped:${stopped}"

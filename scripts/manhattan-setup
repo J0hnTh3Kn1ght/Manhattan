@@ -1,0 +1,2047 @@
+#!/bin/sh
+# Manhattan-AI setup.
+#
+# Installs the whole local stack in one pass: system packages for Debian,
+# Fedora and Arch families, the Python environment, llama.cpp built for the
+# GPU that is actually present, a GGUF model from Hugging Face, Grimoire, the
+# systemd user unit and the command links. Every step is idempotent, so the
+# same command repairs or updates an existing install, and an interrupted
+# model download resumes where it stopped.
+#
+#   manhattan-setup                 full install (asks before heavy steps)
+#   manhattan-setup model ...       list, search, install or select models
+#   manhattan-setup doctor          report what is installed; changes nothing
+set -eu
+
+SELF="$0"
+
+if command -v readlink >/dev/null 2>&1; then
+    SELF="$(readlink -f -- "$0" 2>/dev/null || printf '%s' "$0")"
+fi
+
+ROOT="$(CDPATH='' cd -- "$(dirname -- "$SELF")/.." && pwd)"
+
+. "$ROOT/scripts/lib/manhattan-ui.sh"
+
+# ---------------------------------------------------------------------------
+# Layout
+# ---------------------------------------------------------------------------
+
+LLAMA_REPO="https://github.com/ggml-org/llama.cpp.git"
+LLAMA_DIR="$ROOT/llama.cpp"
+LLAMA_PIN_FILE="$ROOT/config/llama-cpp-commit.txt"
+
+GRIMOIRE_REPO="https://github.com/PentHertz/grimoire.git"
+GRIMOIRE_DIR="$ROOT/knowledge/offensive-security/grimoire"
+GRIMOIRE_PIN_FILE="$ROOT/config/grimoire-commit.txt"
+GRIMOIRE_DATA="${XDG_DATA_HOME:-$HOME/.local/share}/grimoire"
+
+PROFILES="$ROOT/config/profiles.conf"
+AGENT_TOML="$ROOT/config/agent.toml"
+PYPROJECT="$ROOT/pyproject.toml"
+VENV="$ROOT/.venv"
+
+UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+UNIT_FILE="$UNIT_DIR/manhattan-ai@.service"
+BIN_DIR="$HOME/.local/bin"
+LINKED_TOOLS="ai-start ai-stop grimoire-start grimoire-stop knowledge-index manhattan-agent manhattan-setup"
+
+LOG_DIR="$ROOT/logs"
+LOG_FILE="$LOG_DIR/setup.log"
+
+HF_URL="https://huggingface.co"
+DEFAULT_MODEL="glm-4.7-flash"
+
+# ---------------------------------------------------------------------------
+# Options
+# ---------------------------------------------------------------------------
+
+ASSUME_YES=0
+DRY_RUN=0
+BACKEND=auto
+MODEL_SPEC=""
+PROFILE=""
+JOBS=""
+REBUILD=0
+VERIFY=0
+SKIP_PACKAGES=0
+SKIP_BUILD=0
+SKIP_MODEL=0
+SKIP_GRIMOIRE=0
+SKIP_SERVICE=0
+
+usage() {
+    cat <<'EOF'
+Usage: manhattan-setup [install] [options]
+       manhattan-setup model <command> [arguments]
+       manhattan-setup doctor
+
+Installs Manhattan-AI end to end: system packages, Python environment,
+llama.cpp, a model, Grimoire, the systemd user service and command links.
+Safe to run again: finished steps are detected and skipped.
+
+Install options:
+  -y, --yes           Accept every default without asking.
+  --backend NAME      auto (default), vulkan or cpu.
+  --model SPEC        Model to install and serve (default: glm-4.7-flash).
+                      A preset name, owner/repo or owner/repo:file.gguf.
+  --profile NAME      Server profile: standard, safe or performance.
+  --jobs N            Parallel build jobs (default: all CPU threads).
+  --rebuild           Rebuild llama.cpp even when it is up to date.
+  --verify            Re-check the SHA-256 of models already on disk.
+  --skip-packages     Do not install system packages.
+  --skip-build        Do not clone or build llama.cpp.
+  --skip-model        Do not download a model.
+  --skip-grimoire     Do not install Grimoire.
+  --skip-service      Do not touch systemd or ~/.local/bin.
+  --dry-run           Show what would happen; change nothing.
+
+Model commands:
+  model list                      Presets and installed models.
+  model search QUERY              Search Hugging Face for GGUF models.
+  model files OWNER/REPO          List the GGUF files in a repository.
+  model install SPEC [FILE]       Download a model and make it active.
+  model use SPEC                  Serve a model that is already installed.
+
+Set HF_TOKEN to download gated or private Hugging Face models.
+EOF
+}
+
+# ---------------------------------------------------------------------------
+# Presentation
+#
+# Built on scripts/lib/manhattan-ui.sh so setup reads like the agent and the
+# other tools: blue for identity and values, grey for detail.
+# ---------------------------------------------------------------------------
+
+if [ "$MH_MARK_OK" = "+" ]; then
+    UTF8=0
+    RULE_CHAR="-"
+    BAR_FULL="#"
+    BAR_EMPTY="-"
+else
+    UTF8=1
+    RULE_CHAR="─"
+    BAR_FULL="━"
+    BAR_EMPTY="━"
+fi
+
+LIVE=0
+
+if [ -t 1 ] && [ "${TERM:-dumb}" != "dumb" ]; then
+    LIVE=1
+fi
+
+STEP_N=0
+STEP_TOTAL=7
+
+repeat() {
+    _count="$1"
+    _out=""
+
+    while [ "$_count" -gt 0 ]; do
+        _out="$_out$2"
+        _count=$((_count - 1))
+    done
+
+    printf '%s' "$_out"
+}
+
+rule() {
+    printf '%s%s%s\n' "$MH_LABEL" "$(repeat 52 "$RULE_CHAR")" "$MH_RESET"
+}
+
+section() {
+    STEP_N=$((STEP_N + 1))
+    printf '\n%s[%d/%d]%s %s%s%s\n' \
+        "$MH_LABEL" "$STEP_N" "$STEP_TOTAL" "$MH_RESET" \
+        "$MH_TITLE" "$1" "$MH_RESET"
+    rule
+}
+
+skipped() {
+    mh_note "Skipped${1:+: $1}"
+}
+
+spinner_frame() {
+    if [ "$UTF8" = 1 ]; then
+        case $(($1 % 10)) in
+            0) printf '⠋' ;;
+            1) printf '⠙' ;;
+            2) printf '⠹' ;;
+            3) printf '⠸' ;;
+            4) printf '⠼' ;;
+            5) printf '⠴' ;;
+            6) printf '⠦' ;;
+            7) printf '⠧' ;;
+            8) printf '⠇' ;;
+            *) printf '⠏' ;;
+        esac
+    else
+        case $(($1 % 4)) in
+            0) printf '|' ;;
+            1) printf '/' ;;
+            2) printf '-' ;;
+            *) printf '\\' ;;
+        esac
+    fi
+}
+
+human() {
+    LC_ALL=C awk -v b="$1" 'BEGIN {
+        split("B KB MB GB TB", unit, " ")
+        i = 1
+        while (b >= 1024 && i < 5) { b /= 1024; i++ }
+        if (i == 1) printf "%d %s", b, unit[i]
+        else printf "%.1f %s", b, unit[i]
+    }'
+}
+
+clock() {
+    _h=$(($1 / 3600))
+    _m=$(($1 % 3600 / 60))
+    _s=$(($1 % 60))
+
+    if [ "$_h" -gt 0 ]; then
+        printf '%d:%02d:%02d' "$_h" "$_m" "$_s"
+    else
+        printf '%d:%02d' "$_m" "$_s"
+    fi
+}
+
+cursor_hide() {
+    [ "$LIVE" = 1 ] && printf '\033[?25l'
+    return 0
+}
+
+cursor_show() {
+    [ "$LIVE" = 1 ] && printf '\033[?25h'
+    return 0
+}
+
+clear_line() {
+    [ "$LIVE" = 1 ] && printf '\r\033[K'
+    return 0
+}
+
+log() {
+    printf '%s\n' "$*" >>"$LOG_FILE"
+}
+
+# ask <question> <Y|N>  -- returns 0 for yes. Defaults apply under --yes or
+# when there is no terminal to ask on.
+ask() {
+    if [ "$ASSUME_YES" = 1 ] || [ ! -t 0 ]; then
+        [ "$2" = "Y" ]
+        return
+    fi
+
+    if [ "$2" = "Y" ]; then
+        _hint="[Y/n]"
+    else
+        _hint="[y/N]"
+    fi
+
+    printf '%s?%s %s %s%s%s ' "$MH_ACCENT" "$MH_RESET" "$1" "$MH_LABEL" "$_hint" "$MH_RESET"
+    read -r _reply || _reply=""
+
+    case "$_reply" in
+        [Yy]*) return 0 ;;
+        [Nn]*) return 1 ;;
+        *) [ "$2" = "Y" ] ;;
+    esac
+}
+
+# run_task <label> <command...>  -- runs quietly into the log with a spinner
+# and elapsed time; on failure shows the end of the log.
+run_task() {
+    _label="$1"
+    shift
+
+    log ""
+    log "==> $_label"
+    log "\$ $*"
+
+    if [ "$DRY_RUN" = 1 ]; then
+        printf '%s%s%s %s\n' "$MH_LABEL" "$MH_MARK_STEP" "$MH_RESET" "$_label"
+        mh_note "would run: $*"
+        return 0
+    fi
+
+    _started="$(date +%s)"
+    _status=0
+
+    if [ "$LIVE" = 1 ]; then
+        "$@" >>"$LOG_FILE" 2>&1 </dev/null &
+        _pid=$!
+        TASK_PID="$_pid"
+        _i=0
+        cursor_hide
+
+        while kill -0 "$_pid" 2>/dev/null; do
+            _elapsed=$(($(date +%s) - _started))
+            _extra=""
+
+            # Compilers print "[ 42%]"; surface it so long builds show progress.
+            _pct="$(tail -n 3 "$LOG_FILE" 2>/dev/null | grep -o '\[ *[0-9]*%\]' | tail -n 1 | tr -d '[] ')"
+
+            if [ -n "$_pct" ]; then
+                _extra="$_pct  "
+            fi
+
+            printf '\r%s%s%s %s  %s%s%s%s\033[K' \
+                "$MH_ACCENT" "$(spinner_frame "$_i")" "$MH_RESET" "$_label" \
+                "$MH_LABEL" "$_extra" "$(clock "$_elapsed")" "$MH_RESET"
+            _i=$((_i + 1))
+            sleep 0.12
+        done
+
+        wait "$_pid" || _status=$?
+        TASK_PID=""
+        clear_line
+        cursor_show
+    else
+        mh_step "$_label"
+        "$@" >>"$LOG_FILE" 2>&1 </dev/null || _status=$?
+    fi
+
+    _elapsed=$(($(date +%s) - _started))
+
+    if [ "$_status" -eq 0 ]; then
+        printf '%s%s%s %s  %s%s%s\n' "$MH_OK" "$MH_MARK_OK" "$MH_RESET" "$_label" \
+            "$MH_LABEL" "$(clock "$_elapsed")" "$MH_RESET"
+        return 0
+    fi
+
+    mh_fail "$_label failed (exit $_status)."
+    tail -n 15 "$LOG_FILE" | sed 's/^/    /' >&2
+    mh_note "Full log: $LOG_FILE"
+    return "$_status"
+}
+
+die() {
+    mh_fail "$1"
+    shift
+
+    for _line in "$@"; do
+        mh_note "$_line"
+    done
+
+    exit 1
+}
+
+# ---------------------------------------------------------------------------
+# Cleanup
+# ---------------------------------------------------------------------------
+
+BACKGROUND_PIDS=""
+TASK_PID=""
+
+cleanup() {
+    # Background jobs of a non-interactive shell ignore Ctrl+C, so they are
+    # stopped here rather than left running after setup exits.
+    for _pid in $TASK_PID $BACKGROUND_PIDS; do
+        kill "$_pid" 2>/dev/null || true
+    done
+
+    cursor_show
+}
+
+interrupted() {
+    clear_line
+    cleanup
+    mh_blank
+    mh_warn "Interrupted."
+    mh_note "Run manhattan-setup again to continue; downloads resume."
+    exit 130
+}
+
+trap cleanup EXIT
+trap interrupted INT TERM
+
+# ---------------------------------------------------------------------------
+# System detection
+# ---------------------------------------------------------------------------
+
+os_release() {
+    # Read one key from /etc/os-release without sourcing it into this shell.
+    [ -r /etc/os-release ] || return 0
+    (
+        . /etc/os-release
+        eval "printf '%s' \"\${$1:-}\""
+    )
+}
+
+detect_distro() {
+    DISTRO_NAME="$(os_release PRETTY_NAME)"
+    DISTRO_ID="$(os_release ID)"
+    _like="$(os_release ID_LIKE)"
+
+    # Lets the package plan be previewed for another family (with --dry-run).
+    if [ -n "${MANHATTAN_SETUP_DISTRO:-}" ]; then
+        DISTRO_ID="$MANHATTAN_SETUP_DISTRO"
+        _like=""
+        DISTRO_NAME="$MANHATTAN_SETUP_DISTRO (override)"
+    fi
+
+    FAMILY=""
+
+    for _word in $DISTRO_ID $_like; do
+        case "$_word" in
+            debian | ubuntu | linuxmint | pop | elementary | zorin | kali | raspbian)
+                FAMILY=apt
+                break
+                ;;
+            fedora | rhel | centos | rocky | almalinux | nobara | ultramarine)
+                FAMILY=dnf
+                break
+                ;;
+            arch | manjaro | endeavouros | cachyos | garuda | artix | arcolinux)
+                FAMILY=pacman
+                break
+                ;;
+        esac
+    done
+
+    if [ -z "$FAMILY" ]; then
+        if command -v apt-get >/dev/null 2>&1; then
+            FAMILY=apt
+        elif command -v dnf >/dev/null 2>&1; then
+            FAMILY=dnf
+        elif command -v pacman >/dev/null 2>&1; then
+            FAMILY=pacman
+        fi
+    fi
+
+    DISTRO_NAME="${DISTRO_NAME:-unknown Linux}"
+}
+
+detect_hardware() {
+    CPU_NAME="$(sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo 2>/dev/null | head -n 1)"
+    CPU_THREADS="$(nproc 2>/dev/null || echo 4)"
+    RAM_BYTES=$(($(sed -n 's/^MemTotal: *\([0-9]*\) kB/\1/p' /proc/meminfo 2>/dev/null || echo 0) * 1024))
+
+    GPU_VENDORS=""
+    VRAM_BYTES=0
+
+    for _dev in /sys/class/drm/card*/device; do
+        [ -r "$_dev/vendor" ] || continue
+
+        case "$(cat "$_dev/vendor")" in
+            0x1002) _vendor=amd ;;
+            0x8086) _vendor=intel ;;
+            0x10de) _vendor=nvidia ;;
+            *) continue ;;
+        esac
+
+        case " $GPU_VENDORS " in
+            *" $_vendor "*) ;;
+            *) GPU_VENDORS="${GPU_VENDORS:+$GPU_VENDORS }$_vendor" ;;
+        esac
+
+        if [ -r "$_dev/mem_info_vram_total" ]; then
+            _vram="$(cat "$_dev/mem_info_vram_total")"
+
+            if [ "$_vram" -gt "$VRAM_BYTES" ] 2>/dev/null; then
+                VRAM_BYTES="$_vram"
+            fi
+        fi
+    done
+
+    if command -v nvidia-smi >/dev/null 2>&1; then
+        _mib="$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | sort -n | tail -n 1)"
+
+        if [ -n "$_mib" ] && [ $((_mib * 1048576)) -gt "$VRAM_BYTES" ]; then
+            VRAM_BYTES=$((_mib * 1048576))
+        fi
+    fi
+
+    GPU_NAMES=""
+
+    if command -v lspci >/dev/null 2>&1; then
+        GPU_NAMES="$(lspci 2>/dev/null | grep -E 'VGA|3D|Display' | sed 's/^[^:]*:[^:]*: //' | sed 's/ (rev .*)$//' | paste -sd ';' -)"
+    fi
+
+    if [ -z "$GPU_NAMES" ]; then
+        GPU_NAMES="${GPU_VENDORS:-none detected}"
+    fi
+}
+
+disk_free_bytes() {
+    df -Pk "$1" 2>/dev/null | awk 'NR == 2 { printf "%.0f", $4 * 1024 }'
+}
+
+file_size() {
+    stat -c %s "$1" 2>/dev/null || { wc -c <"$1"; } 2>/dev/null || echo 0
+}
+
+profile_value() {
+    sed -n "s/^$1=['\"]\{0,1\}\([^'\"]*\)['\"]\{0,1\}\$/\1/p" "$PROFILES" 2>/dev/null | tail -n 1
+}
+
+active_model_file() {
+    _value="$(profile_value MODEL_FILE)"
+    printf '%s' "${_value:-models/glm/GLM-4.7-Flash-Q4_K.gguf}"
+}
+
+absolute_model_path() {
+    case "$1" in
+        /*) printf '%s' "$1" ;;
+        *) printf '%s' "$ROOT/$1" ;;
+    esac
+}
+
+# ---------------------------------------------------------------------------
+# Packages
+#
+# Names verified against each distribution's repositories. llama.cpp needs a
+# C/C++ toolchain, CMake and OpenSSL headers; its Vulkan backend needs the
+# loader, headers, SPIR-V headers and the glslc shader compiler.
+# ---------------------------------------------------------------------------
+
+packages_for() {
+    case "$1:$2" in
+        apt:base)
+            echo "git curl ca-certificates build-essential cmake pkg-config libssl-dev python3 python3-venv python3-pip pipx"
+            ;;
+        dnf:base)
+            echo "git curl ca-certificates gcc gcc-c++ make cmake pkgconf-pkg-config openssl-devel python3 python3-pip pipx"
+            ;;
+        pacman:base)
+            echo "git curl ca-certificates base-devel cmake pkgconf openssl python python-pip python-pipx"
+            ;;
+        apt:vulkan)
+            echo "libvulkan-dev glslc spirv-headers vulkan-tools"
+            ;;
+        dnf:vulkan)
+            echo "vulkan-headers vulkan-loader-devel glslc glslang spirv-headers-devel vulkan-tools"
+            ;;
+        pacman:vulkan)
+            echo "vulkan-headers vulkan-icd-loader shaderc spirv-headers vulkan-tools"
+            ;;
+        apt:driver-amd | apt:driver-intel | dnf:driver-amd | dnf:driver-intel)
+            echo "mesa-vulkan-drivers"
+            ;;
+        pacman:driver-amd)
+            echo "vulkan-radeon"
+            ;;
+        pacman:driver-intel)
+            echo "vulkan-intel"
+            ;;
+    esac
+}
+
+is_installed() {
+    case "$FAMILY" in
+        apt)
+            dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q 'ok installed'
+            ;;
+        dnf)
+            command -v rpm >/dev/null 2>&1 && rpm -q "$1" >/dev/null 2>&1
+            ;;
+        pacman)
+            command -v pacman >/dev/null 2>&1 && pacman -Qq "$1" >/dev/null 2>&1
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+missing_from() {
+    _missing=""
+
+    for _pkg in $1; do
+        if ! is_installed "$_pkg"; then
+            _missing="${_missing:+$_missing }$_pkg"
+        fi
+    done
+
+    printf '%s' "$_missing"
+}
+
+SUDO_READY=0
+
+sudo_begin() {
+    [ "$SUDO_READY" = 1 ] && return 0
+    [ "$DRY_RUN" = 1 ] && return 0
+
+    command -v sudo >/dev/null 2>&1 || die "sudo is required to install system packages." \
+        "Install the packages listed above as root, then rerun with --skip-packages."
+
+    mh_note "Administrator access is needed to install packages."
+
+    if ! sudo -v; then
+        die "Could not obtain administrator access."
+    fi
+
+    # Keep the credential fresh while long installs run behind a spinner.
+    (
+        while kill -0 "$$" 2>/dev/null; do
+            sudo -n true 2>/dev/null || exit 0
+            sleep 50
+        done
+    ) &
+    BACKGROUND_PIDS="$BACKGROUND_PIDS $!"
+    SUDO_READY=1
+}
+
+install_packages() {
+    _label="$1"
+    _list="$2"
+
+    [ -n "$_list" ] || return 0
+
+    sudo_begin
+
+    case "$FAMILY" in
+        apt)
+            if [ "${APT_UPDATED:-0}" = 0 ]; then
+                run_task "Refreshing package lists" \
+                    sudo -n env DEBIAN_FRONTEND=noninteractive apt-get update || return 1
+                APT_UPDATED=1
+            fi
+            # shellcheck disable=SC2086
+            run_task "$_label" \
+                sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y $_list
+            ;;
+        dnf)
+            # shellcheck disable=SC2086
+            run_task "$_label" sudo -n dnf install -y $_list
+            ;;
+        pacman)
+            # shellcheck disable=SC2086
+            run_task "$_label" sudo -n pacman -S --needed --noconfirm $_list
+            ;;
+    esac
+}
+
+vulkan_device_present() {
+    command -v vulkaninfo >/dev/null 2>&1 || return 1
+
+    # llvmpipe reports itself as a CPU device; only a real GPU counts.
+    vulkaninfo --summary 2>/dev/null |
+        grep 'deviceType' |
+        grep -qv 'PHYSICAL_DEVICE_TYPE_CPU'
+}
+
+step_packages() {
+    section "System packages"
+
+    if [ "$SKIP_PACKAGES" = 1 ]; then
+        skipped "--skip-packages"
+        return 0
+    fi
+
+    [ -n "$FAMILY" ] || die "Unsupported distribution: $DISTRO_NAME" \
+        "Supported families: Debian/Ubuntu (apt), Fedora/RHEL (dnf), Arch (pacman)." \
+        "Install the build tools yourself, then rerun with --skip-packages."
+
+    case "$DISTRO_ID" in
+        rhel | centos | rocky | almalinux)
+            mh_warn "$DISTRO_ID needs the EPEL and CRB repositories for glslc and pipx."
+            ;;
+    esac
+
+    if [ "$FAMILY" = "pacman" ]; then
+        mh_note "Arch does not support partial upgrades: if a package fails to"
+        mh_note "download, run 'sudo pacman -Syu' first, then rerun setup."
+    fi
+
+    _base="$(packages_for "$FAMILY" base)"
+    _wanted_vulkan=""
+
+    if [ "$BACKEND" != "cpu" ]; then
+        _wanted_vulkan="$(packages_for "$FAMILY" vulkan)"
+
+        for _vendor in $GPU_VENDORS; do
+            case "$_vendor" in
+                amd | intel)
+                    _wanted_vulkan="$_wanted_vulkan $(packages_for "$FAMILY" "driver-$_vendor")"
+                    ;;
+                nvidia)
+                    mh_note "NVIDIA: Vulkan comes from the proprietary driver; install it"
+                    mh_note "through your distribution if vulkaninfo finds no GPU."
+                    ;;
+            esac
+        done
+    fi
+
+    _missing_base="$(missing_from "$_base")"
+    _missing_vulkan="$(missing_from "$_wanted_vulkan")"
+
+    mh_field "manager" "$FAMILY"
+    mh_field "build tools" "$(printf '%s' "$_base" | wc -w | tr -d ' ') packages, $(printf '%s' "$_missing_base" | wc -w | tr -d ' ') missing"
+
+    if [ -n "$_wanted_vulkan" ]; then
+        mh_field "vulkan" "$(printf '%s' "$_wanted_vulkan" | wc -w | tr -d ' ') packages, $(printf '%s' "$_missing_vulkan" | wc -w | tr -d ' ') missing"
+    fi
+
+    if [ -z "$_missing_base$_missing_vulkan" ]; then
+        mh_ok "Everything is already installed."
+    else
+        mh_note "to install: $_missing_base $_missing_vulkan"
+
+        if ! ask "Install the missing packages now" Y; then
+            mh_warn "Packages not installed; later steps may fail."
+            return 0
+        fi
+
+        install_packages "Installing build tools" "$_missing_base" ||
+            die "The build tools could not be installed."
+
+        if [ -n "$_missing_vulkan" ]; then
+            if ! install_packages "Installing Vulkan support" "$_missing_vulkan"; then
+                if [ "$BACKEND" = "vulkan" ]; then
+                    die "Vulkan packages could not be installed." \
+                        "Rerun with --backend cpu to build without GPU support."
+                fi
+
+                mh_warn "Continuing with a CPU-only build."
+                BACKEND=cpu
+            fi
+        fi
+    fi
+
+    if [ "$BACKEND" = "auto" ]; then
+        if [ "$DRY_RUN" = 1 ] && [ -n "$GPU_VENDORS" ]; then
+            BACKEND=vulkan
+        elif vulkan_device_present; then
+            BACKEND=vulkan
+        else
+            BACKEND=cpu
+            mh_warn "No Vulkan-capable GPU found; llama.cpp will run on the CPU."
+        fi
+    fi
+
+    mh_field "backend" "$BACKEND"
+}
+
+# ---------------------------------------------------------------------------
+# Python environment
+# ---------------------------------------------------------------------------
+
+python_dependencies() {
+    "$1" -I -c '
+import sys, tomllib
+with open(sys.argv[1], "rb") as handle:
+    project = tomllib.load(handle)["project"]
+extra = project.get("optional-dependencies", {}).get("dev", [])
+print("\n".join(project["dependencies"] + extra))
+' "$PYPROJECT"
+}
+
+step_python() {
+    section "Python environment"
+
+    command -v python3 >/dev/null 2>&1 || die "python3 was not found."
+
+    if ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
+        die "Python 3.11 or newer is required (found $(python3 -V 2>&1))."
+    fi
+
+    mh_field "python" "$(python3 -V 2>&1 | cut -d' ' -f2)"
+
+    if [ -x "$VENV/bin/python" ] && "$VENV/bin/python" -c 'import sys' 2>/dev/null; then
+        mh_ok "Virtual environment present."
+    else
+        run_task "Creating the virtual environment" python3 -m venv "$VENV" ||
+            die "Could not create $VENV" "On Debian/Ubuntu this needs python3-venv."
+    fi
+
+    if [ "$DRY_RUN" = 1 ]; then
+        run_task "Installing Python packages" "$VENV/bin/python" -m pip install -r pyproject-dependencies
+        return 0
+    fi
+
+    _requirements="$LOG_DIR/.setup-requirements.txt"
+    python_dependencies "$VENV/bin/python" >"$_requirements"
+
+    run_task "Installing Python packages" \
+        "$VENV/bin/python" -m pip install --disable-pip-version-check --upgrade \
+        -r "$_requirements" || die "pip could not install the dependencies."
+
+    rm -f "$_requirements"
+
+    if "$VENV/bin/python" -c 'import rich, prompt_toolkit' 2>/dev/null; then
+        mh_field "packages" "$(python_dependencies "$VENV/bin/python" | tr '\n' ' ')"
+    else
+        die "The agent's Python packages do not import."
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# llama.cpp
+# ---------------------------------------------------------------------------
+
+cached_backend() {
+    _cache="$LLAMA_DIR/build/CMakeCache.txt"
+    [ -f "$_cache" ] || return 0
+
+    case "$(sed -n 's/^GGML_VULKAN:BOOL=//p' "$_cache")" in
+        ON | 1 | TRUE) printf 'vulkan' ;;
+        *) printf 'cpu' ;;
+    esac
+}
+
+step_llama() {
+    section "llama.cpp"
+
+    if [ "$SKIP_BUILD" = 1 ]; then
+        skipped "--skip-build"
+        return 0
+    fi
+
+    _pin="$(tr -d ' \n' <"$LLAMA_PIN_FILE" 2>/dev/null || true)"
+    mh_field "pinned" "${_pin:-latest}"
+
+    if [ ! -d "$LLAMA_DIR/.git" ]; then
+        if [ -e "$LLAMA_DIR" ] && [ "$DRY_RUN" = 0 ]; then
+            die "$LLAMA_DIR exists but is not a git checkout." "Move it aside and rerun."
+        fi
+
+        run_task "Cloning llama.cpp" git clone --filter=blob:none "$LLAMA_REPO" "$LLAMA_DIR" ||
+            die "Could not clone llama.cpp."
+    fi
+
+    _changed=0
+    _head="$(git -C "$LLAMA_DIR" rev-parse HEAD 2>/dev/null || true)"
+
+    if [ -n "$_pin" ] && [ "$_head" != "$_pin" ]; then
+        if [ -n "$(git -C "$LLAMA_DIR" status --porcelain --untracked-files=no 2>/dev/null)" ]; then
+            mh_warn "llama.cpp has local changes; keeping the current checkout."
+        else
+            if ! git -C "$LLAMA_DIR" cat-file -e "$_pin^{commit}" 2>/dev/null; then
+                run_task "Fetching llama.cpp history" git -C "$LLAMA_DIR" fetch --quiet origin ||
+                    die "Could not fetch llama.cpp."
+            fi
+
+            run_task "Checking out the pinned commit" \
+                git -C "$LLAMA_DIR" checkout --quiet --detach "$_pin" ||
+                die "Could not check out $_pin."
+            _changed=1
+        fi
+    fi
+
+    _binary="$LLAMA_DIR/build/bin/llama-server"
+    _previous="$(cached_backend)"
+
+    if [ "$BACKEND" = "auto" ]; then
+        BACKEND="${_previous:-cpu}"
+    fi
+
+    if [ -x "$_binary" ] && [ "$_changed" = 0 ] && [ "$REBUILD" = 0 ] &&
+        [ "$_previous" = "$BACKEND" ]; then
+        mh_ok "llama-server is built and up to date ($BACKEND)."
+        return 0
+    fi
+
+    if [ "$BACKEND" = "vulkan" ]; then
+        _vulkan=ON
+    else
+        _vulkan=OFF
+    fi
+
+    _jobs="${JOBS:-$CPU_THREADS}"
+
+    run_task "Configuring the build ($BACKEND)" \
+        cmake -S "$LLAMA_DIR" -B "$LLAMA_DIR/build" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DGGML_VULKAN="$_vulkan" \
+        -DGGML_NATIVE=ON \
+        -DLLAMA_BUILD_TESTS=OFF \
+        -DLLAMA_BUILD_EXAMPLES=OFF \
+        -DLLAMA_BUILD_SERVER=ON ||
+        die "CMake could not configure llama.cpp."
+
+    run_task "Compiling llama-server ($_jobs jobs)" \
+        cmake --build "$LLAMA_DIR/build" --config Release -j "$_jobs" \
+        --target llama-server llama-fit-params ||
+        die "llama.cpp did not compile."
+
+    if [ "$DRY_RUN" = 0 ]; then
+        _version="$("$_binary" --version 2>&1 | sed -n 's/^version: //p' | head -n 1)"
+        mh_field "version" "${_version:-unknown}"
+    fi
+
+    SERVER_CHANGED=1
+}
+
+# ---------------------------------------------------------------------------
+# Models
+# ---------------------------------------------------------------------------
+
+# name|repository|file|directory|summary
+catalog() {
+    cat <<'EOF'
+glm-4.7-flash|ggml-org/GLM-4.7-Flash-GGUF|GLM-4.7-Flash-Q4_K.gguf|glm|GLM 4.7 Flash 30B MoE, Q4_K (default)
+glm-4.7-flash-q8|ggml-org/GLM-4.7-Flash-GGUF|GLM-4.7-Flash-Q8_0.gguf|glm|GLM 4.7 Flash 30B MoE, Q8_0, higher quality
+qwen3-coder-30b|unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF|Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf|qwen3-coder-30b|Qwen3 Coder 30B MoE, Q4_K_M, coding
+gpt-oss-20b|ggml-org/gpt-oss-20b-GGUF|gpt-oss-20b-MXFP4.gguf|gpt-oss-20b|OpenAI gpt-oss 20B MoE, MXFP4
+qwen3-8b|ggml-org/Qwen3-8B-GGUF|Qwen3-8B-Q8_0.gguf|qwen3-8b|Qwen3 8B dense, Q8_0, for smaller machines
+EOF
+}
+
+catalog_lookup() {
+    _line="$(catalog | awk -F'|' -v name="$1" '$1 == name { print; exit }')"
+    [ -n "$_line" ] || return 1
+
+    M_REPO="$(printf '%s' "$_line" | cut -d'|' -f2)"
+    M_FILE="$(printf '%s' "$_line" | cut -d'|' -f3)"
+    M_DIR="$(printf '%s' "$_line" | cut -d'|' -f4)"
+}
+
+# Hugging Face API access. Python is used for JSON and URL quoting; the token
+# travels in the environment, never on a command line.
+hf_api() {
+    python3 -I - "$@" <<'EOF'
+import json, os, sys, urllib.parse, urllib.request
+
+API = "https://huggingface.co/api"
+
+
+def get(url):
+    request = urllib.request.Request(url, headers={"User-Agent": "manhattan-setup"})
+    token = os.environ.get("HF_TOKEN")
+    if token:
+        request.add_header("Authorization", "Bearer " + token)
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return json.load(response)
+
+
+try:
+    mode = sys.argv[1]
+    if mode == "files":
+        repo = urllib.parse.quote(sys.argv[2], safe="/")
+        for item in get(f"{API}/models/{repo}/tree/main?recursive=true"):
+            path = item.get("path", "")
+            if item.get("type") == "file" and path.endswith(".gguf"):
+                oid = (item.get("lfs") or {}).get("oid", "")
+                print(f"{path}\t{item.get('size', 0)}\t{oid}")
+    elif mode == "search":
+        query = urllib.parse.quote(sys.argv[2])
+        url = f"{API}/models?search={query}&filter=gguf&sort=downloads&direction=-1&limit=15"
+        for item in get(url):
+            print(f"{item.get('id')}\t{item.get('downloads', 0)}")
+except Exception as exc:
+    code = getattr(exc, "code", None)
+    if code is None:
+        print(f"Hugging Face is unreachable: {exc}", file=sys.stderr)
+        sys.exit(1)
+    reason = "not found or gated (set HF_TOKEN)" if code in (401, 403, 404) else exc
+    print(f"Hugging Face answered HTTP {code}: {reason}", file=sys.stderr)
+    sys.exit(2)
+EOF
+}
+
+valid_repo() {
+    printf '%s' "$1" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$'
+}
+
+valid_gguf_path() {
+    case "$1" in
+        /* | *..* | *'\'*) return 1 ;;
+        *.gguf) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+display_name() {
+    basename "$1" .gguf | sed 's/-[0-9]\{5\}-of-[0-9]\{5\}$//'
+}
+
+# Resolve a model spec into M_REPO, M_FILE and M_DIR.
+resolve_model_spec() {
+    _spec="$1"
+    _file="${2:-}"
+
+    if catalog_lookup "$_spec"; then
+        [ -z "$_file" ] || M_FILE="$_file"
+        return 0
+    fi
+
+    case "$_spec" in
+        *:*)
+            _file="${_spec#*:}"
+            _spec="${_spec%%:*}"
+            ;;
+    esac
+
+    valid_repo "$_spec" || die "Unknown model: $_spec" \
+        "Use a preset (manhattan-setup model list) or owner/repo from Hugging Face."
+
+    M_REPO="$_spec"
+    M_DIR="$(printf '%s' "${_spec#*/}" | tr 'A-Z' 'a-z' | sed 's/-gguf$//')"
+    M_FILE="$_file"
+}
+
+# Fill M_FILE for a bare repository: one file, the Q4_K_M, or ask.
+choose_repo_file() {
+    _listing="$1"
+    _choices="$(printf '%s\n' "$_listing" | cut -f1 |
+        grep -v -E '(^|/)(mmproj|eagle|dflash|dspark)' |
+        grep -v -E -- '-[0-9]{5}-of-[0-9]{5}\.gguf$' || true)"
+    _choices="$_choices
+$(printf '%s\n' "$_listing" | cut -f1 | grep -E -- '-00001-of-[0-9]{5}\.gguf$' || true)"
+    _choices="$(printf '%s\n' "$_choices" | sed '/^$/d')"
+    _count="$(printf '%s\n' "$_choices" | sed '/^$/d' | wc -l | tr -d ' ')"
+
+    [ "$_count" -gt 0 ] || die "$M_REPO has no GGUF model files."
+
+    if [ "$_count" = 1 ]; then
+        M_FILE="$_choices"
+        return 0
+    fi
+
+    _preferred="$(printf '%s\n' "$_choices" | grep -i 'Q4_K_M' | head -n 1)"
+
+    if [ "$ASSUME_YES" = 1 ] || [ ! -t 0 ]; then
+        [ -n "$_preferred" ] || die "$M_REPO has several GGUF files; name one." \
+            "manhattan-setup model files $M_REPO"
+        M_FILE="$_preferred"
+        return 0
+    fi
+
+    mh_blank
+    printf '%s\n' "$_choices" | LISTING="$_listing" awk -v accent="$MH_ACCENT" \
+        -v label="$MH_LABEL" -v reset="$MH_RESET" '
+        BEGIN {
+            n = split(ENVIRON["LISTING"], rows, "\n")
+            for (i = 1; i <= n; i++) { split(rows[i], f, "\t"); size[f[1]] = f[2] }
+        }
+        {
+            printf "  %s%2d%s  %-56s %s%8.1f GB%s\n", accent, NR, reset, $0, label, size[$0] / 1073741824, reset
+        }'
+    mh_blank
+
+    printf '%s?%s File number %s[%s]%s ' "$MH_ACCENT" "$MH_RESET" "$MH_LABEL" \
+        "$(printf '%s\n' "$_choices" | grep -n -F -x "${_preferred:-}" | cut -d: -f1 | head -n 1)" "$MH_RESET"
+    read -r _pick || _pick=""
+
+    if [ -z "$_pick" ] && [ -n "$_preferred" ]; then
+        M_FILE="$_preferred"
+        return 0
+    fi
+
+    case "$_pick" in
+        '' | *[!0-9]*) die "Not a file number: $_pick" ;;
+    esac
+
+    M_FILE="$(printf '%s\n' "$_choices" | sed -n "${_pick}p")"
+    [ -n "$M_FILE" ] || die "Not a file number: $_pick"
+}
+
+draw_progress() {
+    _have="$1"
+    _total="$2"
+    _rate="$3"
+
+    if [ "$_total" -gt 0 ]; then
+        _pct=$((_have * 100 / _total))
+    else
+        _pct=0
+    fi
+
+    [ "$_pct" -le 100 ] || _pct=100
+
+    _filled=$((_pct * 30 / 100))
+    _eta="--:--"
+
+    if [ "$_rate" -gt 0 ] && [ "$_total" -gt "$_have" ]; then
+        _eta="$(clock $(((_total - _have) / _rate)))"
+    fi
+
+    printf '\r  %s%s%s%s%s%s %3d%%  %s%s / %s  %s/s  ETA %s%s\033[K' \
+        "$MH_ACCENT" "$(repeat "$_filled" "$BAR_FULL")" "$MH_RESET" \
+        "$MH_LABEL" "$(repeat $((30 - _filled)) "$BAR_EMPTY")" "$MH_RESET" \
+        "$_pct" "$MH_LABEL" "$(human "$_have")" "$(human "$_total")" \
+        "$(human "$_rate")" "$_eta" "$MH_RESET"
+}
+
+# download <repo> <path in repo> <destination> <size> <sha256>
+download() {
+    _repo="$1"
+    _path="$2"
+    _dest="$3"
+    _size="$4"
+    _sha="$5"
+    _name="$(basename "$_dest")"
+    _part="$_dest.part"
+
+    if [ -f "$_dest" ] && { [ "$_size" = 0 ] || [ "$(file_size "$_dest")" = "$_size" ]; }; then
+        if [ "$VERIFY" = 1 ] && [ -n "$_sha" ]; then
+            verify_sha "$_dest" "$_sha" "$_name" || return 1
+        else
+            mh_ok "$_name already downloaded ($(human "$(file_size "$_dest")"))."
+        fi
+        return 0
+    fi
+
+    if [ "$DRY_RUN" = 1 ]; then
+        mh_step "Downloading $_name"
+        mh_note "would fetch $HF_URL/$_repo/resolve/main/$_path ($(human "$_size"))"
+        return 0
+    fi
+
+    mkdir -p "$(dirname "$_dest")"
+    mh_step "Downloading $_name  $MH_LABEL$(human "$_size")$MH_RESET"
+    log "==> download $HF_URL/$_repo/resolve/main/$_path -> $_dest"
+
+    if [ ! -f "$_part" ] || [ "$(file_size "$_part")" != "$_size" ] || [ "$_size" = 0 ]; then
+        _url="$HF_URL/$_repo/resolve/main/$_path?download=true"
+
+        # The token goes through curl's config on stdin so it never appears
+        # in the process list.
+        if [ -n "${HF_TOKEN:-}" ]; then
+            printf 'header = "Authorization: Bearer %s"\n' "$HF_TOKEN" |
+                curl --config - -fsSL --retry 5 --retry-delay 3 --connect-timeout 20 \
+                    -C - -o "$_part" "$_url" >>"$LOG_FILE" 2>&1 &
+        else
+            curl -fsSL --retry 5 --retry-delay 3 --connect-timeout 20 \
+                -C - -o "$_part" "$_url" >>"$LOG_FILE" 2>&1 &
+        fi
+
+        _pid=$!
+        BACKGROUND_PIDS="$BACKGROUND_PIDS $_pid"
+        _started="$(date +%s)"
+        _initial="$(file_size "$_part" 2>/dev/null || echo 0)"
+        _last_pct=-10
+        cursor_hide
+
+        while kill -0 "$_pid" 2>/dev/null; do
+            _have="$(file_size "$_part" 2>/dev/null || echo 0)"
+            _elapsed=$(($(date +%s) - _started))
+            _rate=0
+
+            if [ "$_elapsed" -gt 0 ]; then
+                _rate=$(((_have - _initial) / _elapsed))
+            fi
+
+            if [ "$LIVE" = 1 ]; then
+                draw_progress "$_have" "$_size" "$_rate"
+            elif [ "$_size" -gt 0 ] && [ $((_have * 100 / _size)) -ge $((_last_pct + 10)) ]; then
+                _last_pct=$((_have * 100 / _size))
+                mh_note "$_last_pct% ($(human "$_have"))"
+            fi
+
+            sleep 0.5
+        done
+
+        _status=0
+        wait "$_pid" || _status=$?
+        clear_line
+        cursor_show
+
+        if [ "$_status" -ne 0 ]; then
+            mh_fail "Download of $_name failed (curl exit $_status)."
+            mh_note "Partial file kept; rerun to resume. Log: $LOG_FILE"
+            return 1
+        fi
+    fi
+
+    if [ "$_size" != 0 ] && [ "$(file_size "$_part")" != "$_size" ]; then
+        mh_fail "$_name is incomplete ($(human "$(file_size "$_part")") of $(human "$_size"))."
+        mh_note "Rerun to resume the download."
+        return 1
+    fi
+
+    if [ -n "$_sha" ]; then
+        verify_sha "$_part" "$_sha" "$_name" || {
+            rm -f "$_part"
+            return 1
+        }
+    else
+        mh_warn "No checksum published for $_name; size checked only."
+    fi
+
+    mv -f "$_part" "$_dest"
+    mh_ok "$_name ready."
+}
+
+verify_sha() {
+    _checksum_file="$LOG_DIR/.setup-sha256"
+    run_task "Verifying $3 (SHA-256)" sh -c 'sha256sum "$1" >"$2"' sh "$1" "$_checksum_file" ||
+        return 1
+
+    _actual="$(cut -d' ' -f1 <"$_checksum_file")"
+    rm -f "$_checksum_file"
+
+    if [ "$_actual" != "$2" ]; then
+        mh_fail "Checksum mismatch for $3."
+        mh_note "expected $2"
+        mh_note "got      $_actual"
+        return 1
+    fi
+}
+
+# install_model <spec> [file]  -- download (all parts) and make it active.
+install_model() {
+    resolve_model_spec "$1" "${2:-}"
+
+    if ! _listing="$(hf_api files "$M_REPO" 2>>"$LOG_FILE")"; then
+        if [ -z "$M_FILE" ]; then
+            die "Could not list $M_REPO on Hugging Face." "$(tail -n 1 "$LOG_FILE")"
+        fi
+
+        mh_warn "Hugging Face metadata unavailable; downloading without a checksum."
+        _listing=""
+    fi
+
+    if [ -z "$M_FILE" ]; then
+        choose_repo_file "$_listing"
+    fi
+
+    valid_gguf_path "$M_FILE" || die "Not a GGUF file path: $M_FILE"
+
+    # A split model is every part sharing the first part's prefix.
+    _parts="$M_FILE"
+
+    case "$M_FILE" in
+        *-00001-of-[0-9][0-9][0-9][0-9][0-9].gguf)
+            # Exactly <prefix>-NNNNN-of-<same count>.gguf: a sibling such as
+            # <prefix>-q8_0-00001-of-... is a different model.
+            _prefix="${M_FILE%-00001-of-*}"
+            _tail="-of-${M_FILE##*-of-}"
+            _parts="$(printf '%s\n' "$_listing" | cut -f1 | awk -v prefix="$_prefix" -v tail="$_tail" '
+                {
+                    n = length(prefix)
+                    if (substr($0, 1, n) == prefix && length($0) == n + 6 + length(tail) &&
+                        substr($0, n + 1, 1) == "-" && substr($0, n + 2, 5) ~ /^[0-9]+$/ &&
+                        substr($0, n + 7) == tail) print
+                }' | sort)"
+            [ -n "$_parts" ] || _parts="$M_FILE"
+            ;;
+    esac
+
+    _total=0
+
+    for _p in $_parts; do
+        _bytes="$(printf '%s\n' "$_listing" | awk -F '\t' -v p="$_p" '$1 == p { print $2 }')"
+        _total=$((_total + ${_bytes:-0}))
+    done
+
+    if [ -n "$_listing" ] && ! printf '%s\n' "$_listing" | cut -f1 | grep -qxF "$M_FILE"; then
+        die "$M_REPO has no file named $M_FILE." "manhattan-setup model files $M_REPO"
+    fi
+
+    _dir="$ROOT/models/$M_DIR"
+    _main="$_dir/$(basename "$M_FILE")"
+
+    mh_field "repository" "$M_REPO"
+    mh_field "file" "$M_FILE"
+    mh_field "size" "$(human "$_total")"
+    mh_field "location" "models/$M_DIR/"
+
+    if [ "$_total" -gt 0 ] && [ "$DRY_RUN" = 0 ]; then
+        _free="$(disk_free_bytes "$ROOT")"
+
+        if [ -n "$_free" ] && [ "$_free" -lt "$_total" ]; then
+            _present=0
+
+            for _p in $_parts; do
+                [ -f "$_dir/$(basename "$_p")" ] && _present=1
+            done
+
+            [ "$_present" = 1 ] || die "Not enough disk space: $(human "$_free") free, $(human "$_total") needed."
+        fi
+
+        _memory=$((RAM_BYTES + VRAM_BYTES))
+
+        if [ "$_memory" -gt 0 ] && [ "$_total" -gt $((_memory - 2147483648)) ]; then
+            mh_warn "This model ($(human "$_total")) is close to or above RAM + VRAM ($(human "$_memory"))."
+            mh_note "It may load slowly or not at all."
+            ask "Download it anyway" N || return 1
+        fi
+    fi
+
+    for _p in $_parts; do
+        _row="$(printf '%s\n' "$_listing" | awk -F '\t' -v p="$_p" '$1 == p')"
+        _size="$(printf '%s' "$_row" | cut -f2)"
+        _sha="$(printf '%s' "$_row" | cut -f3)"
+        download "$M_REPO" "$_p" "$_dir/$(basename "$_p")" "${_size:-0}" "$_sha" || return 1
+    done
+
+    set_active_model "models/$M_DIR/$(basename "$M_FILE")"
+}
+
+replace_or_append() {
+    # replace_or_append <file> <line prefix> <new line>
+    _target="$1"
+    _tmp="$_target.setup-tmp"
+
+    if grep -q "^$2" "$_target" 2>/dev/null; then
+        awk -v prefix="$2" -v line="$3" 'index($0, prefix) == 1 { print line; next } { print }' \
+            "$_target" >"$_tmp"
+    else
+        cp "$_target" "$_tmp"
+        printf '%s\n' "$3" >>"$_tmp"
+    fi
+
+    cat "$_tmp" >"$_target"
+    rm -f "$_tmp"
+}
+
+set_active_model() {
+    _relative="$1"
+    _name="$(display_name "$_relative")"
+    _current="$(active_model_file)"
+
+    if [ "$_current" = "$_relative" ]; then
+        mh_ok "Active model: $_name"
+        return 0
+    fi
+
+    if [ "$DRY_RUN" = 1 ]; then
+        mh_note "would set MODEL_FILE=$_relative and display_name \"$_name\""
+        return 0
+    fi
+
+    replace_or_append "$PROFILES" "MODEL_FILE=" "MODEL_FILE=$_relative"
+    replace_or_append "$AGENT_TOML" "display_name = " "display_name = \"$_name\""
+
+    mh_ok "Active model: $_name"
+    mh_note "config/profiles.conf and config/agent.toml updated."
+    SERVER_CHANGED=1
+}
+
+model_menu() {
+    mh_blank
+    _n=0
+
+    catalog | while IFS='|' read -r _name _repo _file _dir _summary; do
+        _n=$((_n + 1))
+        _mark=" "
+
+        if [ -f "$ROOT/models/$_dir/$_file" ]; then
+            _mark="$MH_OK$MH_MARK_OK$MH_RESET"
+        fi
+
+        printf '  %s%d%s %s %-18s %s%s%s\n' "$MH_ACCENT" "$_n" "$MH_RESET" "$_mark" \
+            "$_name" "$MH_LABEL" "$_summary" "$MH_RESET"
+    done
+
+    _count="$(catalog | wc -l | tr -d ' ')"
+    printf '  %s%d%s   %-18s %s%s%s\n' "$MH_ACCENT" $((_count + 1)) "$MH_RESET" \
+        "other" "$MH_LABEL" "any GGUF repository on Hugging Face" "$MH_RESET"
+    printf '  %s%d%s   %-18s %s%s%s\n' "$MH_ACCENT" $((_count + 2)) "$MH_RESET" \
+        "skip" "$MH_LABEL" "keep the current model" "$MH_RESET"
+    mh_blank
+
+    printf '%s?%s Model to install %s[1]%s ' "$MH_ACCENT" "$MH_RESET" "$MH_LABEL" "$MH_RESET"
+    read -r _pick || _pick=""
+    _pick="${_pick:-1}"
+
+    case "$_pick" in
+        *[!0-9]*) die "Not a menu number: $_pick" ;;
+    esac
+
+    if [ "$_pick" -ge 1 ] && [ "$_pick" -le "$_count" ]; then
+        MODEL_SPEC="$(catalog | sed -n "${_pick}p" | cut -d'|' -f1)"
+    elif [ "$_pick" = $((_count + 1)) ]; then
+        printf '%s?%s Hugging Face repository (owner/repo) ' "$MH_ACCENT" "$MH_RESET"
+        read -r MODEL_SPEC || MODEL_SPEC=""
+        [ -n "$MODEL_SPEC" ] || die "No repository given."
+    elif [ "$_pick" = $((_count + 2)) ]; then
+        MODEL_SPEC=""
+    else
+        die "Not a menu number: $_pick"
+    fi
+}
+
+step_model() {
+    section "Model"
+
+    if [ "$SKIP_MODEL" = 1 ]; then
+        skipped "--skip-model"
+        return 0
+    fi
+
+    _active="$(active_model_file)"
+    mh_field "active" "$(display_name "$_active")"
+
+    if [ -z "$MODEL_SPEC" ] && [ "$ASSUME_YES" = 0 ] && [ -t 0 ]; then
+        model_menu
+        [ -n "$MODEL_SPEC" ] || {
+            skipped "keeping the current model"
+            return 0
+        }
+    fi
+
+    install_model "${MODEL_SPEC:-$DEFAULT_MODEL}" || die "The model could not be installed."
+}
+
+# ---------------------------------------------------------------------------
+# Grimoire
+# ---------------------------------------------------------------------------
+
+step_grimoire() {
+    section "Grimoire knowledge base"
+
+    if [ "$SKIP_GRIMOIRE" = 1 ]; then
+        skipped "--skip-grimoire"
+        return 0
+    fi
+
+    command -v pipx >/dev/null 2>&1 || {
+        mh_warn "pipx is not installed; skipping Grimoire."
+        mh_note "Install pipx, then rerun manhattan-setup."
+        return 0
+    }
+
+    _pin="$(tr -d ' \n' <"$GRIMOIRE_PIN_FILE" 2>/dev/null || true)"
+
+    if [ ! -d "$GRIMOIRE_DIR/.git" ]; then
+        run_task "Cloning Grimoire" git clone "$GRIMOIRE_REPO" "$GRIMOIRE_DIR" ||
+            die "Could not clone Grimoire."
+
+        if [ -n "$_pin" ]; then
+            run_task "Checking out the pinned commit" \
+                git -C "$GRIMOIRE_DIR" checkout --quiet --detach "$_pin" ||
+                die "Could not check out Grimoire $_pin."
+        fi
+    fi
+
+    if command -v grimoire >/dev/null 2>&1 || [ -x "$BIN_DIR/grimoire" ]; then
+        mh_ok "grimoire command installed."
+    else
+        run_task "Installing Grimoire with pipx" pipx install --force "$GRIMOIRE_DIR" ||
+            die "pipx could not install Grimoire."
+    fi
+
+    if [ -d "$GRIMOIRE_DATA/data" ] && [ -n "$(ls -A "$GRIMOIRE_DATA/data" 2>/dev/null)" ]; then
+        mh_ok "Corpus present ($(du -sh "$GRIMOIRE_DATA" 2>/dev/null | cut -f1))."
+        mh_note "Refresh it any time with: knowledge-index --grimoire"
+        return 0
+    fi
+
+    mh_note "The corpus clones 20+ security knowledge bases (about 6 GB)."
+
+    if ask "Download and index the Grimoire corpus now" Y; then
+        _grimoire="$(command -v grimoire 2>/dev/null || printf '%s' "$BIN_DIR/grimoire")"
+        run_task "Fetching and indexing the corpus" "$_grimoire" all ||
+            mh_warn "The corpus is incomplete; rerun setup or knowledge-index --grimoire."
+    else
+        skipped "corpus not downloaded"
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# systemd and command links
+# ---------------------------------------------------------------------------
+
+unit_contents() {
+    # systemd expands % specifiers, so a literal % in the path is doubled;
+    # inside the home directory the path is written relative to %h.
+    _exec="$(printf '%s' "$ROOT/scripts/manhattan-server" | sed 's/%/%%/g')"
+
+    case "$ROOT/" in
+        "$HOME"/*) _exec="%h/${_exec#"$HOME"/}" ;;
+    esac
+
+    case "$_exec" in
+        *' '*) _exec="\"$_exec\"" ;;
+    esac
+
+    cat <<EOF
+[Unit]
+Description=Manhattan-AI local model server (%i)
+After=graphical-session.target
+
+[Service]
+Type=simple
+
+Environment="MANHATTAN_PROFILE=%i"
+
+ExecStart=$_exec
+
+Restart=no
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+IPAddressDeny=any
+IPAddressAllow=127.0.0.1
+IPAddressAllow=::1
+
+[Install]
+WantedBy=default.target
+EOF
+}
+
+systemd_user_available() {
+    command -v systemctl >/dev/null 2>&1 &&
+        systemctl --user show-environment >/dev/null 2>&1
+}
+
+# True when the installed unit runs this copy of the project, so setup never
+# restarts a server that belongs to another checkout.
+unit_points_here() {
+    [ -f "$UNIT_FILE" ] || return 1
+
+    _exec="$(sed -n 's/^ExecStart=//p' "$UNIT_FILE" | tr -d '"' | sed "s|%h|$HOME|g; s|%%|%|g")"
+    [ "$(readlink -f "$_exec" 2>/dev/null)" = "$(readlink -f "$ROOT/scripts/manhattan-server")" ]
+}
+
+step_service() {
+    section "Service and commands"
+
+    if [ "$SKIP_SERVICE" = 1 ]; then
+        skipped "--skip-service"
+        return 0
+    fi
+
+    if systemd_user_available; then
+        _new="$LOG_DIR/.setup-unit"
+        unit_contents >"$_new"
+
+        if [ -f "$UNIT_FILE" ] && cmp -s "$_new" "$UNIT_FILE"; then
+            mh_ok "systemd unit is current."
+        elif [ "$DRY_RUN" = 1 ]; then
+            mh_step "Writing $UNIT_FILE"
+            mh_note "would run: systemctl --user daemon-reload"
+        else
+            mkdir -p "$UNIT_DIR"
+
+            if [ -f "$UNIT_FILE" ]; then
+                _backup="$UNIT_FILE.bak.$(date +%Y%m%d%H%M%S)"
+                cp "$UNIT_FILE" "$_backup"
+                mh_note "previous unit kept as $(basename "$_backup")"
+            fi
+
+            cp "$_new" "$UNIT_FILE"
+            systemctl --user daemon-reload
+            mh_ok "systemd unit installed: manhattan-ai@.service"
+        fi
+
+        rm -f "$_new"
+
+        _service="manhattan-ai@$PROFILE.service"
+
+        if systemctl --user is-enabled --quiet "$_service" 2>/dev/null; then
+            mh_ok "Starts automatically at login ($PROFILE)."
+        elif ask "Start the model server automatically at login" N; then
+            if [ "$DRY_RUN" = 1 ]; then
+                mh_note "would run: systemctl --user enable $_service"
+            else
+                systemctl --user enable --quiet "$_service"
+                mh_ok "Enabled $_service at login."
+            fi
+        fi
+    else
+        mh_warn "systemd user services are unavailable here."
+        mh_note "Run the server directly with: $ROOT/scripts/manhattan-server"
+    fi
+
+    _linked=0
+
+    for _tool in $LINKED_TOOLS; do
+        _target="$ROOT/scripts/$_tool"
+        _link="$BIN_DIR/$_tool"
+
+        if [ -L "$_link" ] && [ "$(readlink -f "$_link")" = "$(readlink -f "$_target")" ]; then
+            _linked=$((_linked + 1))
+            continue
+        fi
+
+        if [ -e "$_link" ] && [ ! -L "$_link" ]; then
+            mh_warn "$_link exists and is not a link; left alone."
+            continue
+        fi
+
+        if [ "$DRY_RUN" = 0 ]; then
+            mkdir -p "$BIN_DIR"
+            ln -sfn "$_target" "$_link"
+        fi
+
+        _linked=$((_linked + 1))
+    done
+
+    if [ "$DRY_RUN" = 1 ]; then
+        mh_note "would link $_linked commands into ~/.local/bin"
+    else
+        mh_ok "$_linked commands linked into ~/.local/bin."
+    fi
+
+    case ":$PATH:" in
+        *":$BIN_DIR:"*) ;;
+        *)
+            mh_warn "~/.local/bin is not on your PATH."
+            mh_note "Add this to your shell profile: export PATH=\"\$HOME/.local/bin:\$PATH\""
+            ;;
+    esac
+}
+
+# ---------------------------------------------------------------------------
+# Finish
+# ---------------------------------------------------------------------------
+
+step_start() {
+    section "Start"
+
+    if ! systemd_user_available || [ ! -f "$UNIT_FILE" ]; then
+        skipped "no systemd unit"
+        return 0
+    fi
+
+    if ! unit_points_here && [ "$DRY_RUN" = 0 ]; then
+        skipped "the systemd unit serves another copy of the project"
+        return 0
+    fi
+
+    _service="manhattan-ai@$PROFILE.service"
+
+    if systemctl --user is-active --quiet "$_service" 2>/dev/null; then
+        if [ "${SERVER_CHANGED:-0}" = 1 ]; then
+            if ask "Restart the running server to load the changes" Y; then
+                if [ "$DRY_RUN" = 1 ]; then
+                    mh_note "would run: systemctl --user restart $_service"
+                else
+                    systemctl --user stop "$_service"
+                    "$ROOT/scripts/ai-start" "$PROFILE" || true
+                fi
+            fi
+        else
+            mh_ok "The model server is running."
+        fi
+        return 0
+    fi
+
+    if ask "Start the model server now" Y; then
+        if [ "$DRY_RUN" = 1 ]; then
+            mh_note "would run: ai-start $PROFILE"
+        else
+            "$ROOT/scripts/ai-start" "$PROFILE" || true
+        fi
+    else
+        mh_note "Start it later with: ai-start"
+    fi
+}
+
+show_plan() {
+    mh_title "Manhattan-AI" "Setup · local AI stack, end to end"
+    mh_blank
+    mh_field "system" "$DISTRO_NAME"
+    mh_field "cpu" "${CPU_NAME:-unknown} ($CPU_THREADS threads)"
+    mh_field "memory" "$(human "$RAM_BYTES")"
+    mh_field "gpu" "$GPU_NAMES"
+
+    if [ "$VRAM_BYTES" -gt 0 ]; then
+        mh_field "vram" "$(human "$VRAM_BYTES")"
+    fi
+
+    mh_field "disk free" "$(human "$(disk_free_bytes "$ROOT")")"
+    mh_field "project" "$ROOT"
+    mh_field "log" "$LOG_FILE"
+
+    if [ "$DRY_RUN" = 1 ]; then
+        mh_blank
+        mh_warn "Dry run: nothing will be changed."
+    fi
+}
+
+show_summary() {
+    _elapsed=$(($(date +%s) - SETUP_STARTED))
+
+    mh_blank
+    rule
+    printf '%s%s%s %sManhattan-AI is set up%s  %s%s%s\n' \
+        "$MH_OK" "$MH_MARK_OK" "$MH_RESET" "$MH_TITLE" "$MH_RESET" \
+        "$MH_LABEL" "$(clock "$_elapsed")" "$MH_RESET"
+    rule
+    mh_field "backend" "$BACKEND"
+    mh_field "model" "$(display_name "$(active_model_file)")"
+    mh_field "profile" "$PROFILE"
+    mh_blank
+    mh_note "manhattan-agent            talk to the agent"
+    mh_note "ai-start / ai-stop         control the model server"
+    mh_note "manhattan-setup model      install or switch models"
+    mh_note "manhattan-setup doctor     check the installation"
+    mh_blank
+}
+
+prepare() {
+    mkdir -p "$LOG_DIR"
+    : >>"$LOG_FILE"
+    log ""
+    log "#### manhattan-setup $(date '+%Y-%m-%d %H:%M:%S') $*"
+
+    if [ "$(id -u)" = 0 ]; then
+        die "Run manhattan-setup as your normal user, not as root." \
+            "It asks for sudo only to install system packages."
+    fi
+
+    detect_distro
+    detect_hardware
+
+    PROFILE="${PROFILE:-$(profile_value ACTIVE_PROFILE)}"
+    PROFILE="${PROFILE:-standard}"
+
+    case "$PROFILE" in
+        standard | safe | performance) ;;
+        *) die "Unknown profile: $PROFILE" "Valid profiles: standard, safe, performance" ;;
+    esac
+}
+
+cmd_install() {
+    SETUP_STARTED="$(date +%s)"
+    prepare "$@"
+    show_plan
+
+    step_packages
+    step_python
+    step_llama
+    step_model
+    step_grimoire
+    step_service
+    step_start
+    show_summary
+}
+
+# ---------------------------------------------------------------------------
+# model and doctor commands
+# ---------------------------------------------------------------------------
+
+cmd_model() {
+    _action="${1:-list}"
+
+    if [ $# -gt 0 ]; then
+        shift
+    fi
+
+    mkdir -p "$LOG_DIR"
+    : >>"$LOG_FILE"
+
+    case "$_action" in
+        list)
+            _active="$(active_model_file)"
+            mh_title "Models" "Presets, and what is installed under models/"
+            mh_blank
+
+            catalog | while IFS='|' read -r _name _repo _file _dir _summary; do
+                _path="models/$_dir/$_file"
+
+                if [ "$_path" = "$_active" ]; then
+                    _state="$MH_OK${MH_MARK_OK} active$MH_RESET   "
+                elif [ -f "$ROOT/$_path" ]; then
+                    _state="$MH_ACCENT${MH_MARK_OK} installed$MH_RESET"
+                else
+                    _state="$MH_LABEL  -        $MH_RESET"
+                fi
+
+                printf '  %s  %-18s %s%s%s\n' "$_state" "$_name" "$MH_LABEL" "$_summary" "$MH_RESET"
+            done
+
+            _others="$(find "$ROOT/models" -name '*.gguf' 2>/dev/null |
+                grep -v -E -- '-0000[2-9]-of-|-000[1-9][0-9]-of-' | sort || true)"
+
+            for _found in $_others; do
+                _relative="${_found#"$ROOT"/}"
+
+                if catalog | cut -d'|' -f3,4 | awk -F'|' -v r="$_relative" '"models/" $2 "/" $1 == r { found = 1 } END { exit !found }'; then
+                    continue
+                fi
+
+                if [ "$_relative" = "$_active" ]; then
+                    _state="$MH_OK${MH_MARK_OK} active$MH_RESET   "
+                else
+                    _state="$MH_ACCENT${MH_MARK_OK} installed$MH_RESET"
+                fi
+
+                printf '  %s  %s%s%s\n' "$_state" "$MH_ACCENT" "$_relative" "$MH_RESET"
+            done
+
+            mh_blank
+            mh_note "Install: manhattan-setup model install <name | owner/repo>"
+            ;;
+        search)
+            [ $# -ge 1 ] || die "Usage: manhattan-setup model search QUERY"
+            mh_title "Hugging Face" "GGUF models matching: $*"
+            mh_blank
+            _results="$(hf_api search "$*")" || die "Search failed."
+
+            if [ -z "$_results" ]; then
+                mh_note "No GGUF models found."
+            else
+                printf '%s\n' "$_results" | while IFS="$(printf '\t')" read -r _id _downloads; do
+                    printf '  %s%-60s%s %s%s downloads%s\n' "$MH_ACCENT" "$_id" "$MH_RESET" \
+                        "$MH_LABEL" "$_downloads" "$MH_RESET"
+                done
+            fi
+
+            mh_blank
+            mh_note "Next: manhattan-setup model files <owner/repo>"
+            ;;
+        files)
+            [ $# -ge 1 ] || die "Usage: manhattan-setup model files OWNER/REPO"
+            valid_repo "$1" || die "Not a repository: $1"
+            mh_title "$1" "GGUF files"
+            mh_blank
+            _listing="$(hf_api files "$1")" || die "Could not list $1."
+
+            printf '%s\n' "$_listing" | while IFS="$(printf '\t')" read -r _path _size _sha; do
+                [ -n "$_path" ] || continue
+                printf '  %s%-64s%s %s%10s%s\n' "$MH_ACCENT" "$_path" "$MH_RESET" \
+                    "$MH_LABEL" "$(human "$_size")" "$MH_RESET"
+            done
+
+            mh_blank
+            mh_note "Install: manhattan-setup model install $1 <file.gguf>"
+            ;;
+        install)
+            [ $# -ge 1 ] || die "Usage: manhattan-setup model install SPEC [FILE]"
+            prepare
+            mh_title "Install model" "$*"
+            mh_blank
+            SERVER_CHANGED=0
+            install_model "$1" "${2:-}" || die "The model could not be installed."
+            restart_if_running
+            ;;
+        use)
+            [ $# -ge 1 ] || die "Usage: manhattan-setup model use SPEC"
+            prepare
+            use_model "$1"
+            restart_if_running
+            ;;
+        *)
+            die "Unknown model command: $_action" "Commands: list, search, files, install, use"
+            ;;
+    esac
+}
+
+use_model() {
+    if catalog_lookup "$1"; then
+        _relative="models/$M_DIR/$M_FILE"
+    else
+        case "$1" in
+            /*) _relative="$1" ;;
+            models/*) _relative="$1" ;;
+            *)
+                _relative="$(find "$ROOT/models" -name "$1" -o -name "$1.gguf" 2>/dev/null | head -n 1)"
+                _relative="${_relative#"$ROOT"/}"
+                ;;
+        esac
+    fi
+
+    [ -n "$_relative" ] && [ -f "$(absolute_model_path "$_relative")" ] ||
+        die "Model not installed: $1" "Install it with: manhattan-setup model install $1"
+
+    SERVER_CHANGED=0
+    set_active_model "$_relative"
+}
+
+restart_if_running() {
+    [ "${SERVER_CHANGED:-0}" = 1 ] || return 0
+    systemd_user_available || return 0
+
+    if ! unit_points_here; then
+        mh_note "The systemd unit serves another copy of the project; not restarting."
+        return 0
+    fi
+
+    _running="$(systemctl --user list-units 'manhattan-ai@*' --state=active --no-legend 2>/dev/null |
+        awk '{ print $1 }' | head -n 1)"
+
+    if [ -z "$_running" ]; then
+        mh_note "Start it with: ai-start"
+        return 0
+    fi
+
+    if ask "Restart $_running to serve the new model" Y; then
+        _profile="${_running#manhattan-ai@}"
+        _profile="${_profile%.service}"
+
+        if [ "$DRY_RUN" = 1 ]; then
+            mh_note "would restart $_running"
+        else
+            systemctl --user stop "$_running"
+            "$ROOT/scripts/ai-start" "$_profile" || true
+        fi
+    fi
+}
+
+check() {
+    # check <ok?> <label> <detail>
+    if [ "$1" = 0 ]; then
+        printf '  %s%s%s %-14s %s%s%s\n' "$MH_OK" "$MH_MARK_OK" "$MH_RESET" "$2" "$MH_ACCENT" "$3" "$MH_RESET"
+    else
+        printf '  %s%s%s %-14s %s%s%s\n' "$MH_FAIL" "$MH_MARK_FAIL" "$MH_RESET" "$2" "$MH_LABEL" "$3" "$MH_RESET"
+        DOCTOR_FAILURES=$((DOCTOR_FAILURES + 1))
+    fi
+}
+
+cmd_doctor() {
+    mkdir -p "$LOG_DIR"
+    : >>"$LOG_FILE"
+    detect_distro
+    detect_hardware
+    DOCTOR_FAILURES=0
+
+    mh_title "Manhattan-AI" "Installation check"
+    mh_blank
+    mh_field "system" "$DISTRO_NAME (${FAMILY:-unsupported})"
+    mh_field "gpu" "$GPU_NAMES"
+    mh_blank
+
+    if [ -x "$VENV/bin/python" ] && "$VENV/bin/python" -c 'import rich, prompt_toolkit' 2>/dev/null; then
+        check 0 "python" "$("$VENV/bin/python" -V 2>&1) in .venv"
+    else
+        check 1 "python" ".venv missing or incomplete"
+    fi
+
+    if [ -x "$LLAMA_DIR/build/bin/llama-server" ]; then
+        _head="$(git -C "$LLAMA_DIR" rev-parse --short HEAD 2>/dev/null || echo '?')"
+        check 0 "llama.cpp" "$_head, $(cached_backend) backend"
+    else
+        check 1 "llama.cpp" "llama-server not built"
+    fi
+
+    _active="$(active_model_file)"
+
+    if [ -f "$(absolute_model_path "$_active")" ]; then
+        check 0 "model" "$(display_name "$_active") ($(human "$(file_size "$(absolute_model_path "$_active")")"))"
+    else
+        check 1 "model" "$_active not found"
+    fi
+
+    if [ -f "$UNIT_FILE" ]; then
+        if unit_points_here; then
+            check 0 "service" "manhattan-ai@.service"
+        else
+            check 1 "service" "unit points at another copy of the project"
+        fi
+    else
+        check 1 "service" "systemd unit not installed"
+    fi
+
+    _linked=0
+
+    for _tool in $LINKED_TOOLS; do
+        [ -L "$BIN_DIR/$_tool" ] && _linked=$((_linked + 1))
+    done
+
+    _wanted="$(printf '%s' "$LINKED_TOOLS" | wc -w | tr -d ' ')"
+
+    if [ "$_linked" = "$_wanted" ]; then
+        check 0 "commands" "$_linked linked in ~/.local/bin"
+    else
+        check 1 "commands" "$_linked of $_wanted linked in ~/.local/bin"
+    fi
+
+    if command -v grimoire >/dev/null 2>&1 || [ -x "$BIN_DIR/grimoire" ]; then
+        check 0 "grimoire" "installed, corpus $(du -sh "$GRIMOIRE_DATA" 2>/dev/null | cut -f1 || echo 'missing')"
+    else
+        check 1 "grimoire" "not installed (optional)"
+    fi
+
+    if command -v curl >/dev/null 2>&1 && curl -fsS -m 2 "http://127.0.0.1:$(profile_value SERVER_PORT)/health" >/dev/null 2>&1; then
+        check 0 "server" "running"
+    else
+        mh_note "  server         not running (ai-start)"
+    fi
+
+    mh_blank
+
+    if [ "$DOCTOR_FAILURES" = 0 ]; then
+        mh_ok "Everything is installed."
+    else
+        mh_warn "$DOCTOR_FAILURES item(s) need attention; run manhattan-setup to fix them."
+        return 1
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# Entry point
+# ---------------------------------------------------------------------------
+
+COMMAND=install
+
+case "${1:-}" in
+    install)
+        shift
+        ;;
+    model | models)
+        shift
+        _args=""
+
+        # Global flags may appear anywhere after "model".
+        for _arg in "$@"; do
+            case "$_arg" in
+                -y | --yes) ASSUME_YES=1 ;;
+                --dry-run) DRY_RUN=1 ;;
+                --verify) VERIFY=1 ;;
+                -h | --help)
+                    usage
+                    exit 0
+                    ;;
+                *) _args="$_args $(printf '%s' "$_arg" | sed "s/'/'\\\\''/g; s/^/'/; s/\$/'/")" ;;
+            esac
+        done
+
+        eval "set -- $_args"
+        cmd_model "$@"
+        exit 0
+        ;;
+    doctor)
+        shift
+        cmd_doctor
+        exit $?
+        ;;
+esac
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -h | --help)
+            usage
+            exit 0
+            ;;
+        -y | --yes) ASSUME_YES=1 ;;
+        --dry-run) DRY_RUN=1 ;;
+        --rebuild) REBUILD=1 ;;
+        --verify) VERIFY=1 ;;
+        --skip-packages) SKIP_PACKAGES=1 ;;
+        --skip-build) SKIP_BUILD=1 ;;
+        --skip-model) SKIP_MODEL=1 ;;
+        --skip-grimoire) SKIP_GRIMOIRE=1 ;;
+        --skip-service) SKIP_SERVICE=1 ;;
+        --backend | --model | --profile | --jobs)
+            [ $# -ge 2 ] || {
+                mh_fail "$1 needs a value."
+                exit 1
+            }
+
+            case "$1" in
+                --backend)
+                    case "$2" in
+                        auto | vulkan | cpu) BACKEND="$2" ;;
+                        *)
+                            mh_fail "Unknown backend: $2"
+                            mh_note "Valid backends: auto, vulkan, cpu"
+                            exit 1
+                            ;;
+                    esac
+                    ;;
+                --model) MODEL_SPEC="$2" ;;
+                --profile) PROFILE="$2" ;;
+                --jobs)
+                    case "$2" in
+                        '' | *[!0-9]* | 0)
+                            mh_fail "--jobs needs a positive number."
+                            exit 1
+                            ;;
+                    esac
+                    JOBS="$2"
+                    ;;
+            esac
+            shift
+            ;;
+        *)
+            mh_fail "Unknown option: $1"
+            mh_blank
+            usage
+            exit 1
+            ;;
+    esac
+    shift
+done
+
+[ "$COMMAND" = install ] && cmd_install

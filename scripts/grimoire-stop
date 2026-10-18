@@ -1,0 +1,119 @@
+#!/bin/sh
+# Stop the local Grimoire knowledge server.
+#
+# Only stops an instance started by grimoire-start: the pid file is the
+# record of ownership. A server you started by hand in another terminal is
+# left alone and reported, rather than hunted down by name.
+set -eu
+
+SELF="$0"
+
+if command -v readlink >/dev/null 2>&1; then
+    SELF="$(readlink -f -- "$0" 2>/dev/null || printf '%s' "$0")"
+fi
+
+ROOT="$(CDPATH='' cd -- "$(dirname -- "$SELF")/.." && pwd)"
+
+. "$ROOT/scripts/lib/manhattan-ui.sh"
+
+PID_FILE="$ROOT/logs/grimoire.pid"
+
+usage() {
+    printf 'Usage: grimoire-stop\n\n'
+    printf 'Stops the server started by grimoire-start.\n'
+}
+
+case "${1:-}" in
+    -h | --help)
+        usage
+        exit 0
+        ;;
+    "") ;;
+    *)
+        mh_fail "Unknown option: $1"
+        mh_blank
+        usage
+        exit 1
+        ;;
+esac
+
+mh_title "Grimoire" "Local knowledge server"
+
+if [ ! -f "$PID_FILE" ]; then
+    mh_blank
+    mh_ok "Nothing to stop."
+    mh_note "No server was started by grimoire-start."
+    exit 0
+fi
+
+pid="$(cat "$PID_FILE" 2>/dev/null || true)"
+
+# A pid file surviving a crash can name a recycled pid, and a truncated one
+# can name something like -1, which kill would read as a process *group*.
+# Signal only a positive integer that still looks like our server.
+case "$pid" in
+    "" | *[!0-9]*)
+        rm -f "$PID_FILE"
+        mh_blank
+        mh_ok "Nothing to stop."
+        mh_note "The pid file did not contain a valid process id."
+        exit 0
+        ;;
+esac
+
+if [ -r "/proc/$pid/cmdline" ]; then
+    # Match an argument whose basename is exactly "grimoire", not merely a
+    # command line that mentions the word: a shell running this very script
+    # would pass that looser test and be killed.
+    looks_right=0
+
+    for argument in $(tr '\0' '\n' <"/proc/$pid/cmdline" 2>/dev/null | head -n 3); do
+        case "${argument##*/}" in
+            grimoire)
+                looks_right=1
+                ;;
+        esac
+    done
+
+    if [ "$looks_right" = "0" ]; then
+        rm -f "$PID_FILE"
+        mh_blank
+        mh_ok "Nothing to stop."
+        mh_note "Process $pid is not Grimoire; leaving it alone."
+        exit 0
+    fi
+fi
+
+if ! kill -0 "$pid" 2>/dev/null; then
+    rm -f "$PID_FILE"
+    mh_blank
+    mh_ok "Nothing to stop."
+    mh_note "The recorded process is no longer running."
+    exit 0
+fi
+
+mh_step "Stopping pid $pid..."
+
+kill "$pid" 2>/dev/null || true
+
+# Give it a moment to shut down cleanly before insisting.
+waited=0
+
+while [ "$waited" -lt 10 ]; do
+    if ! kill -0 "$pid" 2>/dev/null; then
+        rm -f "$PID_FILE"
+        mh_blank
+        mh_ok "Stopped."
+        exit 0
+    fi
+
+    sleep 1
+    waited=$(( waited + 1 ))
+done
+
+mh_warn "Still running after 10s; sending SIGKILL."
+kill -9 "$pid" 2>/dev/null || true
+rm -f "$PID_FILE"
+
+mh_blank
+mh_ok "Stopped."

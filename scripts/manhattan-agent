@@ -1,0 +1,27 @@
+#!/bin/sh
+# Manhattan-AI terminal agent launcher.
+#
+# Prefers the project virtualenv (which holds prompt_toolkit and rich) and
+# falls back to the system interpreter so the CLI still reports a useful
+# error instead of failing to start.
+set -eu
+
+# Resolve symlinks so the launcher still finds the project when it is linked
+# into ~/.local/bin, the way ai-start and ai-stop are.
+SELF="$0"
+
+if command -v readlink >/dev/null 2>&1; then
+    SELF="$(readlink -f -- "$0" 2>/dev/null || printf '%s' "$0")"
+fi
+
+ROOT="$(CDPATH='' cd -- "$(dirname -- "$SELF")/.." && pwd)"
+
+if [ -x "$ROOT/.venv/bin/python" ]; then
+    PYTHON="$ROOT/.venv/bin/python"
+else
+    PYTHON="${PYTHON:-python3}"
+fi
+
+export PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}"
+
+exec "$PYTHON" -m manhattan "$@"

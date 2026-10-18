@@ -1,0 +1,180 @@
+#!/bin/sh
+# Rebuild Manhattan's knowledge indexes.
+#
+# Two independent sources, indexed separately:
+#
+#   local     your own documents in knowledge/<folder>/, indexed by
+#             Manhattan itself. Files are never moved, never copied, and
+#             never registered with Grimoire.
+#   grimoire  the Grimoire corpus, indexed by Grimoire.
+#
+# Nothing indexes automatically, and the agent cannot do it: Manhattan's
+# tools are read-only by design, so new knowledge reaches the model only
+# when a human runs this.
+set -eu
+
+SELF="$0"
+
+if command -v readlink >/dev/null 2>&1; then
+    SELF="$(readlink -f -- "$0" 2>/dev/null || printf '%s' "$0")"
+fi
+
+ROOT="$(CDPATH='' cd -- "$(dirname -- "$SELF")/.." && pwd)"
+
+. "$ROOT/scripts/lib/manhattan-ui.sh"
+
+# One setting, not two negations: --local and --grimoire used to each
+# disable the other, so passing both indexed nothing and still exited 0.
+SOURCE=both
+FORCE=0
+
+usage() {
+    printf 'Usage: knowledge-index [--local | --grimoire] [--force]\n\n'
+    printf '  --local      Index only your own documents in knowledge/.\n'
+    printf '  --grimoire   Index only the Grimoire corpus.\n'
+    printf '  --force      Full rebuild, ignoring change detection.\n\n'
+    printf 'With no source flag, both are indexed.\n'
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -h | --help)
+            usage
+            exit 0
+            ;;
+        --local)
+            if [ "$SOURCE" = "grimoire" ]; then
+                SOURCE=both
+            else
+                SOURCE=local
+            fi
+            ;;
+        --grimoire)
+            if [ "$SOURCE" = "local" ]; then
+                SOURCE=both
+            else
+                SOURCE=grimoire
+            fi
+            ;;
+        -f | --force)
+            FORCE=1
+            ;;
+        *)
+            mh_fail "Unknown option: $1"
+            mh_blank
+            usage
+            exit 1
+            ;;
+    esac
+    shift
+done
+
+if [ -x "$ROOT/.venv/bin/python" ]; then
+    PYTHON="$ROOT/.venv/bin/python"
+else
+    PYTHON="${PYTHON:-python3}"
+fi
+
+mh_title "Manhattan" "Knowledge index"
+
+# ---------------------------------------------------------------------------
+# Local documents
+# ---------------------------------------------------------------------------
+
+local_status=0
+
+if [ "$SOURCE" = "both" ] || [ "$SOURCE" = "local" ]; then
+    mh_field "local" "$ROOT/knowledge"
+    mh_blank
+    mh_step "Indexing your documents..."
+
+    # -P keeps the working directory off sys.path; see grimoire-start.
+    if PYTHONPATH="$ROOT" "$PYTHON" -P -c 'import sys
+from knowledge.gateway.local import LocalKnowledge
+
+local = LocalKnowledge()
+stats = local.reindex()
+
+print(f"  {stats.documents} documents in {stats.sources} sources")
+
+if stats.skipped:
+    print(f"  {stats.skipped} skipped (too large, unreadable, or binary)")
+
+summary = local.index_summary()
+
+for name, count in sorted(summary.items()):
+    print(f"    {name}: {count}")
+
+if not summary:
+    print("  no indexable documents found yet")
+    print("  add .md/.rst/.yaml files under knowledge/<folder>/")
+'; then
+        mh_blank
+        mh_ok "Local index updated."
+    else
+        local_status=1
+        mh_blank
+        mh_fail "Could not index your documents."
+    fi
+
+    mh_blank
+fi
+
+# ---------------------------------------------------------------------------
+# Grimoire
+# ---------------------------------------------------------------------------
+
+grimoire_status=0
+
+if [ "$SOURCE" = "both" ] || [ "$SOURCE" = "grimoire" ]; then
+    if [ -n "${GRIMOIRE_BIN:-}" ]; then
+        if [ ! -x "$GRIMOIRE_BIN" ]; then
+            mh_fail "GRIMOIRE_BIN is not an executable file."
+            mh_note "$GRIMOIRE_BIN"
+            exit 1
+        fi
+
+        GRIMOIRE="$GRIMOIRE_BIN"
+    elif command -v grimoire >/dev/null 2>&1; then
+        GRIMOIRE="$(command -v grimoire)"
+    elif [ -x "$HOME/.local/bin/grimoire" ]; then
+        GRIMOIRE="$HOME/.local/bin/grimoire"
+    else
+        GRIMOIRE=""
+    fi
+
+    if [ -z "$GRIMOIRE" ]; then
+        # Grimoire is optional: local knowledge works without it.
+        mh_warn "Grimoire is not installed; skipping its index."
+        mh_note "Install it with: pipx install grimoire-docs"
+    else
+        mh_field "grimoire" "$GRIMOIRE"
+        mh_blank
+        mh_step "Indexing the Grimoire corpus..."
+        mh_blank
+
+        if [ "$FORCE" = "1" ]; then
+            "$GRIMOIRE" index --force || grimoire_status=1
+        else
+            "$GRIMOIRE" index || grimoire_status=1
+        fi
+
+        mh_blank
+
+        if [ "$grimoire_status" = "0" ]; then
+            mh_ok "Grimoire index updated."
+
+            if command -v curl >/dev/null 2>&1 &&
+                curl -fsS -m 2 "http://127.0.0.1:8000/" >/dev/null 2>&1; then
+                mh_note "Grimoire is running; restart it if new docs do not appear:"
+                mh_note "grimoire-stop && grimoire-start"
+            fi
+        else
+            mh_fail "Grimoire indexing failed."
+        fi
+    fi
+fi
+
+if [ "$local_status" != "0" ] || [ "$grimoire_status" != "0" ]; then
+    exit 1
+fi

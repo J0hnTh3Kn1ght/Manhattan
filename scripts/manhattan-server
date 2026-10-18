@@ -1,0 +1,111 @@
+#!/bin/sh
+# Manhattan-AI local model server.
+#
+# Started by the manhattan-ai@<profile>.service unit, or run directly for
+# debugging. Every path is derived from this script's own location, so the
+# project directory can be moved or renamed without editing anything here.
+set -eu
+
+SELF="$0"
+
+if command -v readlink >/dev/null 2>&1; then
+    SELF="$(readlink -f -- "$0" 2>/dev/null || printf '%s' "$0")"
+fi
+
+ROOT="$(CDPATH='' cd -- "$(dirname -- "$SELF")/.." && pwd)"
+
+. "$ROOT/scripts/lib/manhattan-ui.sh"
+
+CONFIG="$ROOT/config/profiles.conf"
+LLAMA_SERVER="$ROOT/llama.cpp/build/bin/llama-server"
+
+require_file() {
+    if [ ! -f "$1" ]; then
+        mh_fail "$2"
+        mh_note "$1"
+        exit 1
+    fi
+}
+
+require_executable() {
+    if [ ! -x "$1" ]; then
+        mh_fail "$2"
+        mh_note "$1"
+        exit 1
+    fi
+}
+
+require_file "$CONFIG" "Configuration file not found."
+
+# shellcheck disable=SC1090
+. "$CONFIG"
+
+PROFILE="${MANHATTAN_PROFILE:-${ACTIVE_PROFILE:-standard}}"
+
+case "$PROFILE" in
+    standard)
+        FIT_TARGET="$STANDARD_FIT_TARGET"
+        ;;
+    safe)
+        FIT_TARGET="$SAFE_FIT_TARGET"
+        ;;
+    performance)
+        FIT_TARGET="$PERFORMANCE_FIT_TARGET"
+        ;;
+    *)
+        mh_fail "Unknown profile: $PROFILE"
+        mh_note "Valid profiles: standard, safe, performance"
+        exit 1
+        ;;
+esac
+
+SERVER_HOST="${SERVER_HOST:-127.0.0.1}"
+SERVER_PORT="${SERVER_PORT:-8080}"
+CTX_SIZE="${CTX_SIZE:-8192}"
+THREADS="${THREADS:-12}"
+
+# The active model, relative to the project unless absolute. Set by
+# manhattan-setup when a model is installed or selected.
+MODEL_FILE="${MODEL_FILE:-models/glm/GLM-4.7-Flash-Q4_K.gguf}"
+
+case "$MODEL_FILE" in
+    /*) MODEL="$MODEL_FILE" ;;
+    *) MODEL="$ROOT/$MODEL_FILE" ;;
+esac
+
+# Manhattan is local-only. Binding anywhere but loopback would expose the
+# model to the network, so it is refused here as well as in the agent.
+case "$SERVER_HOST" in
+    127.0.0.1 | ::1 | localhost) ;;
+    *)
+        mh_fail "Refusing to bind to a non-loopback address: $SERVER_HOST"
+        mh_note "Manhattan-AI is local-only. Fix SERVER_HOST in:"
+        mh_note "$CONFIG"
+        exit 1
+        ;;
+esac
+
+require_executable "$LLAMA_SERVER" "llama-server binary not found."
+require_file "$MODEL" "Model file not found."
+
+mh_title "Manhattan-AI" "Local model server"
+mh_field "profile" "$PROFILE"
+mh_field "fit target" "${FIT_TARGET} MiB"
+mh_field "context" "${CTX_SIZE} tokens"
+mh_field "model" "$(basename "$MODEL")"
+mh_field "endpoint" "http://${SERVER_HOST}:${SERVER_PORT}"
+mh_blank
+
+exec "$LLAMA_SERVER" \
+    --model "$MODEL" \
+    --host "$SERVER_HOST" \
+    --port "$SERVER_PORT" \
+    --ctx-size "$CTX_SIZE" \
+    --fit on \
+    --fit-target "$FIT_TARGET" \
+    --threads "$THREADS" \
+    --threads-batch "$THREADS" \
+    --parallel 1 \
+    --no-ui \
+    --offline \
+    --jinja

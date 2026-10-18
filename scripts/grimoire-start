@@ -1,0 +1,226 @@
+#!/bin/sh
+# Start the local Grimoire knowledge server.
+#
+# Grimoire is independent of the model server on purpose: the agent runs
+# without it (knowledge tools report the base as unavailable and the turn
+# continues), and it serves its web UI whether or not the AI is running.
+# Start it when you intend to work with the knowledge base.
+set -eu
+
+SELF="$0"
+
+if command -v readlink >/dev/null 2>&1; then
+    SELF="$(readlink -f -- "$0" 2>/dev/null || printf '%s' "$0")"
+fi
+
+ROOT="$(CDPATH='' cd -- "$(dirname -- "$SELF")/.." && pwd)"
+
+. "$ROOT/scripts/lib/manhattan-ui.sh"
+
+LOG_DIR="$ROOT/logs"
+LOG_FILE="$LOG_DIR/grimoire.log"
+PID_FILE="$LOG_DIR/grimoire.pid"
+
+READY_TIMEOUT="${GRIMOIRE_READY_TIMEOUT:-30}"
+FOREGROUND=0
+
+usage() {
+    printf 'Usage: grimoire-start [--foreground]\n\n'
+    printf '  --foreground  Run attached to this terminal instead of detaching.\n\n'
+    printf 'Detached output goes to logs/grimoire.log. Stop it with grimoire-stop.\n'
+}
+
+case "${1:-}" in
+    -h | --help)
+        usage
+        exit 0
+        ;;
+    -f | --foreground)
+        FOREGROUND=1
+        ;;
+    "") ;;
+    *)
+        mh_fail "Unknown option: $1"
+        mh_blank
+        usage
+        exit 1
+        ;;
+esac
+
+# ---------------------------------------------------------------------------
+# Address
+#
+# The Knowledge Gateway refuses to talk to anything but its configured
+# loopback endpoint, so the address is read from that module rather than
+# restated here. A second copy of the port is a bug waiting to happen: the
+# server would come up somewhere the gateway will not follow.
+# ---------------------------------------------------------------------------
+
+HOST="127.0.0.1"
+PORT="8000"
+
+if [ -x "$ROOT/.venv/bin/python" ]; then
+    PYTHON="$ROOT/.venv/bin/python"
+else
+    PYTHON="${PYTHON:-python3}"
+fi
+
+# -P keeps the current directory off sys.path. Without it the address would
+# depend on where the script was invoked from: a stray knowledge/ package in
+# the working directory would win over this project's, and the server would
+# bind somewhere the gateway will not follow.
+resolved="$(
+    PYTHONPATH="$ROOT" "$PYTHON" -P -c 'from knowledge.gateway.config import ALLOWED_HOST, ALLOWED_PORT
+print(ALLOWED_HOST)
+print(ALLOWED_PORT)' 2>/dev/null || true
+)"
+
+if [ -n "$resolved" ]; then
+    HOST="$(printf '%s\n' "$resolved" | sed -n '1p')"
+    PORT="$(printf '%s\n' "$resolved" | sed -n '2p')"
+fi
+
+case "$HOST" in
+    127.0.0.1 | ::1 | localhost) ;;
+    *)
+        mh_fail "Refusing to bind Grimoire to a non-loopback address: $HOST"
+        mh_note "Manhattan-AI is local-only."
+        exit 1
+        ;;
+esac
+
+ENDPOINT="http://${HOST}:${PORT}"
+
+# ---------------------------------------------------------------------------
+# Binary
+# ---------------------------------------------------------------------------
+
+if [ -n "${GRIMOIRE_BIN:-}" ]; then
+    if [ ! -x "$GRIMOIRE_BIN" ]; then
+        mh_fail "GRIMOIRE_BIN is not an executable file."
+        mh_note "$GRIMOIRE_BIN"
+        exit 1
+    fi
+
+    GRIMOIRE="$GRIMOIRE_BIN"
+elif command -v grimoire >/dev/null 2>&1; then
+    GRIMOIRE="$(command -v grimoire)"
+elif [ -x "$HOME/.local/bin/grimoire" ]; then
+    GRIMOIRE="$HOME/.local/bin/grimoire"
+else
+    mh_fail "The grimoire command was not found."
+    mh_note "Install it with: pipx install grimoire-docs"
+    mh_note "Or point GRIMOIRE_BIN at the executable."
+    exit 1
+fi
+
+# ---------------------------------------------------------------------------
+# Readiness
+# ---------------------------------------------------------------------------
+
+has_http_client() {
+    command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1
+}
+
+probe() {
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsS -m 2 "${ENDPOINT}/" >/dev/null 2>&1
+    else
+        wget -q -T 2 -O /dev/null "${ENDPOINT}/" >/dev/null 2>&1
+    fi
+}
+
+running_pid() {
+    if [ -f "$PID_FILE" ]; then
+        pid="$(cat "$PID_FILE" 2>/dev/null || true)"
+
+        if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+            printf '%s' "$pid"
+            return 0
+        fi
+    fi
+
+    return 1
+}
+
+mh_title "Grimoire" "Local knowledge server"
+mh_field "endpoint" "$ENDPOINT"
+mh_field "command" "$GRIMOIRE"
+mh_blank
+
+# An instance started by hand, or a previous detached run, both count.
+if has_http_client && probe; then
+    if pid="$(running_pid)"; then
+        mh_ok "Already running (pid $pid)."
+    else
+        mh_ok "Already running."
+        mh_note "Started outside this script, so grimoire-stop cannot manage it."
+    fi
+
+    exit 0
+fi
+
+if [ "$FOREGROUND" = "1" ]; then
+    mh_step "Starting in the foreground. Ctrl+C to stop."
+    mh_blank
+    exec "$GRIMOIRE" serve --host "$HOST" --port "$PORT"
+fi
+
+mkdir -p "$LOG_DIR"
+
+# The log is appended to across runs, so remember where this one starts:
+# reporting a failure with lines left over from a previous attempt sends the
+# reader after the wrong error.
+log_offset="$(wc -c <"$LOG_FILE" 2>/dev/null || echo 0)"
+
+mh_step "Starting the knowledge server..."
+
+# setsid detaches from this terminal so the server outlives the shell that
+# started it -- the failure mode of running `grimoire serve` by hand.
+if command -v setsid >/dev/null 2>&1; then
+    setsid "$GRIMOIRE" serve --host "$HOST" --port "$PORT" \
+        >>"$LOG_FILE" 2>&1 &
+else
+    nohup "$GRIMOIRE" serve --host "$HOST" --port "$PORT" \
+        >>"$LOG_FILE" 2>&1 &
+fi
+
+pid=$!
+printf '%s\n' "$pid" >"$PID_FILE"
+
+if ! has_http_client; then
+    mh_ok "Started (pid $pid)."
+    mh_note "No HTTP client available to confirm it came up."
+    mh_note "Log: $LOG_FILE"
+    exit 0
+fi
+
+started="$(date +%s)"
+elapsed=0
+
+while [ "$elapsed" -lt "$READY_TIMEOUT" ]; do
+    if probe; then
+        mh_ok "Ready in ${elapsed}s (pid $pid)."
+        mh_note "Log: $LOG_FILE"
+        exit 0
+    fi
+
+    if ! kill -0 "$pid" 2>/dev/null; then
+        rm -f "$PID_FILE"
+        mh_fail "Grimoire exited while starting."
+        mh_note "From $LOG_FILE:"
+        tail -c "+$(( log_offset + 1 ))" "$LOG_FILE" 2>/dev/null |
+            tail -n 5 |
+            while IFS= read -r line; do
+                mh_note "  $line"
+            done
+        exit 1
+    fi
+
+    sleep 1
+    elapsed=$(( $(date +%s) - started ))
+done
+
+mh_warn "Not answering after ${READY_TIMEOUT}s."
+mh_note "It is still running (pid $pid). Check: $LOG_FILE"
+exit 0
