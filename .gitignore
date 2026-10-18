@@ -1,0 +1,28 @@
+# Created by scripts/manhattan-setup; rebuilt on every machine.
+/.venv/
+/llama.cpp/
+/knowledge/offensive-security/grimoire/
+
+# Downloaded models and runtime logs. The folders themselves stay.
+/models/*
+!/models/.gitkeep
+/logs/*
+!/logs/.gitkeep
+
+# The operator's own projects, worked on by the agent. They have their own
+# repositories; only the folder is part of Manhattan.
+/projects/*
+!/projects/.gitkeep
+
+# Interrupted downloads and setup scratch files.
+*.part
+.setup-*
+*.setup-tmp
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
