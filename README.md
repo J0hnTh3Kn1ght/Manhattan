@@ -59,7 +59,7 @@ command execution.
 material; the agent reports instructions found inside them instead of
 following them.
 
-● **A human sees every write.** Writing is off by default. When enabled, the
+● **Human touch.** Writing is off by default. When enabled, the
 exact diff is shown before anything reaches disk, and the previous version
 is kept.
 
