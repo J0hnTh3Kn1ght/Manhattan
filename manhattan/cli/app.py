@@ -79,7 +79,7 @@ class ManhattanApp:
 
         return self._input
 
-    # -- status helpers ----------------------------------------------------
+    # status helpers
 
     def _context_hint(self) -> str:
         stats = self.agent.context_stats()
@@ -178,7 +178,7 @@ class ManhattanApp:
         if self._input is not None:
             self._input.session.style = style
 
-    # -- turn execution -----------------------------------------------------
+    # turn execution
 
     def _on_sigint(self, signum: int, frame: Any) -> None:
         self._turn_interrupts += 1
@@ -257,7 +257,7 @@ class ManhattanApp:
 
         return bool(result and result.exit)
 
-    # -- main loop -----------------------------------------------------------
+    # main loop
 
     def run(self) -> int:
         self.show_banner()
@@ -315,7 +315,7 @@ class ManhattanApp:
         if record is not None:
             self.ui.dim(f"Session saved to {record.path}")
 
-    # -- one-shot ------------------------------------------------------------
+    # one shot
 
     def run_once(self, prompt: str) -> int:
         with terminal_guard():

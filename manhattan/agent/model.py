@@ -191,7 +191,7 @@ class LlamaServerClient:
         # Last point before a socket is opened.
         self.config.endpoint = require_local_endpoint(self.config.endpoint)
 
-    # -- request building ----------------------------------------------
+    # request building
 
     def build_payload(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None, *, allow_tools: bool, stream: bool = True, max_tokens: int | None = None) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -214,7 +214,7 @@ class LlamaServerClient:
 
         return payload
 
-    # -- streaming -----------------------------------------------------
+    # streaming
 
     def stream_chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None, *, cancellation: Cancellation | None = None, allow_tools: bool = True, max_tokens: int | None = None) -> Iterator[StreamDelta]:
         payload = self.build_payload(messages, tools, allow_tools=allow_tools, max_tokens=max_tokens)
@@ -288,7 +288,7 @@ class LlamaServerClient:
 
             yield delta_from_chunk(chunk)
 
-    # -- introspection --------------------------------------------------
+    # introspection
 
     def server_info(self) -> ServerInfo:
         """Best-effort backend probe. Never raises."""

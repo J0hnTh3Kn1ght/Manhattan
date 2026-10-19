@@ -159,7 +159,7 @@ class Conversation:
         # How many messages that count covered; None when it was set directly.
         self._measured: int | None = None
 
-    # -- access --------------------------------------------------------
+    # access
 
     def __len__(self) -> int:
         return len(self._messages)
@@ -177,7 +177,7 @@ class Conversation:
     def wire(self) -> list[dict[str, Any]]:
         return [message.to_wire() for message in self._messages]
 
-    # -- mutation ------------------------------------------------------
+    # mutation
 
     def add_user(self, content: str) -> Message:
         message = Message(role="user", content=content)
@@ -223,7 +223,7 @@ class Conversation:
         self.last_prompt_tokens = tokens
         self._measured = len(self._messages)
 
-    # -- transactional turn support ------------------------------------
+    # transactional turn support
 
     def checkpoint(self) -> int:
         return len(self._messages)
@@ -265,7 +265,7 @@ class Conversation:
         self._messages = keep
         return removed
 
-    # -- accounting ----------------------------------------------------
+    # accounting
 
     def stats(self, *, limit: int, chars_per_token: float, reserved_output: int = 0) -> ContextStats:
         system_tokens = 0

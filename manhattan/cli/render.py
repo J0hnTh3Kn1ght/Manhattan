@@ -24,8 +24,6 @@ from ..config import Config, ConfigError, HardwareConfig
 from .hardware import HardwareMonitor, status_segments
 from .markdown import MarkdownStream
 
-# Colour numbers match scripts/lib/manhattan-ui.sh: 39 DeepSkyBlue1 for
-# identity, 75 SteelBlue1 for values.
 MANHATTAN_THEME = Theme(
     {
         "manhattan.label": "bold color(39)",
@@ -136,7 +134,7 @@ class ConsoleRenderer:
         self._streaming = False
         self._last_block: str | None = None
 
-    # -- generic output --------------------------------------------------
+    # generic output
 
     @property
     def interactive(self) -> bool:
@@ -188,7 +186,7 @@ class ConsoleRenderer:
         self.console.print()
         self._last_block = "banner"
 
-    # -- event handling ---------------------------------------------------
+    # event handling
 
     def handle(self, event: AgentEvent) -> None:
         handler = getattr(self, f"_on_{type(event).__name__}", None)
@@ -317,7 +315,7 @@ class ConsoleRenderer:
 
         self._print(Text("  " + " · ".join(parts), style="manhattan.detail"))
 
-    # -- live region ------------------------------------------------------
+    # live region
 
     def _start_live(self, status: str) -> None:
         self._status = status
@@ -386,7 +384,7 @@ class ConsoleRenderer:
         self._finish_live()
         self._stream.reset()
 
-    # -- internals ---------------------------------------------------------
+    # internals
 
     def _details(self, details: Sequence[str]) -> None:
         """One line per detail: long paths are elided, never wrapped."""

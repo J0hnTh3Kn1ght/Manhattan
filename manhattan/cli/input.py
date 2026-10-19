@@ -153,7 +153,7 @@ class InputSession:
             mouse_support=False,
         )
 
-    # -- key bindings ------------------------------------------------------
+    # key bindings
 
     def _key_bindings(self) -> KeyBindings:
         bindings = KeyBindings()
@@ -190,7 +190,7 @@ class InputSession:
 
         return bindings
 
-    # -- prompt rendering ---------------------------------------------------
+    # prompt rendering
 
     @staticmethod
     def _continuation(width: int, line_number: int, wrap_count: int) -> FormattedText:
@@ -235,7 +235,7 @@ class InputSession:
         self.session.bottom_toolbar = self._toolbar
         return self.hardware.interval()
 
-    # -- reading -------------------------------------------------------------
+    # reading
 
     def read(self) -> InputResult:
         """Read one prompt. Ctrl+C and Ctrl+D come back as flags, never as exceptions."""

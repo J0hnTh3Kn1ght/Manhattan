@@ -111,7 +111,7 @@ class Agent:
         # Kept outside the round so an interrupted generation can be recorded.
         self._partial: list[str] = []
 
-    # -- session control -------------------------------------------------
+    # session control
 
     def clear(self) -> None:
         # Rebuilt each time: /reset may have changed which tools are offered.
@@ -163,7 +163,7 @@ class Agent:
 
         return info
 
-    # -- the turn --------------------------------------------------------
+    # the turn
 
     def run_turn(self, prompt: str) -> Iterator[AgentEvent]:
         """Run one user turn, yielding events.

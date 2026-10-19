@@ -94,7 +94,7 @@ class WorkspaceToolDispatcher:
         except (WorkspaceError, WorkspaceRefused, ValueError, TypeError) as exc:
             return {"error": str(exc)}
 
-    # -- handlers -------------------------------------------------------
+    # handlers
 
     def _list(self, arguments: dict[str, Any]) -> dict[str, Any]:
         project = arguments.get("project")

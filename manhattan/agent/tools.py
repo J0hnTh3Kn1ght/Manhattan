@@ -124,7 +124,7 @@ class ToolRegistry:
         self._workspace_dispatcher = WorkspaceToolDispatcher(workspace) if workspace is not None else None
         self._specs = self._build_specs()
 
-    # -- lazy gateway ---------------------------------------------------
+    # lazy gateway
 
     @property
     def dispatcher(self) -> KnowledgeToolDispatcher:
@@ -139,7 +139,7 @@ class ToolRegistry:
         """The same read-only gateway the model uses, for ``/knowledge`` browsing."""
         return self.dispatcher.gateway
 
-    # -- schema ---------------------------------------------------------
+    # schema
 
     def _build_specs(self) -> list[dict[str, Any]]:
         offered = [*KNOWLEDGE_TOOLS, *(WORKSPACE_TOOLS if self.workspace is not None else ())]
@@ -161,7 +161,7 @@ class ToolRegistry:
     def describe_tool(self, name: str) -> str:
         return next((str(spec["function"].get("description", "")) for spec in self._specs if spec["function"]["name"] == name), "")
 
-    # -- presentation ---------------------------------------------------
+    # presentation
 
     def describe_call(self, name: str, arguments: dict[str, Any]) -> ToolPresentation:
         if name == "knowledge_search":
@@ -252,7 +252,7 @@ class ToolRegistry:
 
         return ToolPresentation("done", ())
 
-    # -- normalization ---------------------------------------------------
+    # normalization
 
     def normalize_arguments(self, name: str, arguments: dict[str, Any], budget_chars: int | None = None) -> dict[str, Any]:
         """Apply configured defaults and cap reads to the room left in the context."""
@@ -275,7 +275,7 @@ class ToolRegistry:
 
         return normalized
 
-    # -- execution -------------------------------------------------------
+    # execution
 
     def invoke(self, call: ToolCall, arguments: dict[str, Any], budget_chars: int | None = None) -> ToolOutcome:
         """Execute an authorized tool, bounded by ``budget_chars`` and the configured maximum.

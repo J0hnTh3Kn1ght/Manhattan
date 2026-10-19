@@ -29,7 +29,7 @@ class MarkdownStream:
     _fence: str | None = field(default=None, init=False)
     _saw_content: bool = field(default=False, init=False)
 
-    # -- feeding ---------------------------------------------------------
+    # feeding
 
     def feed(self, text: str) -> list[str]:
         """Add ``text`` and return any blocks that became complete."""
@@ -60,7 +60,7 @@ class MarkdownStream:
         self._fence = None
         self._saw_content = False
 
-    # -- inspection ------------------------------------------------------
+    # inspection
 
     def tail(self, max_lines: int = 0) -> str:
         """The uncommitted text, limited to the last ``max_lines`` for display."""
@@ -79,7 +79,7 @@ class MarkdownStream:
 
         return "\n".join(lines[-max_lines:])
 
-    # -- splitting -------------------------------------------------------
+    # splitting
 
     def _drain(self) -> list[str]:
         blocks: list[str] = []

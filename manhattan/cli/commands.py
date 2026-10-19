@@ -15,7 +15,7 @@ from ..config import FROZEN_KEYS, SETTINGS, SETTINGS_BY_KEY, USER_CONFIG_FILE, C
 from ..security import FORBIDDEN_TOOLS
 from .hardware import detail_rows
 
-if TYPE_CHECKING:  # pragma: no cover - typing only
+if TYPE_CHECKING:
     from .app import ManhattanApp
 
 
@@ -122,7 +122,7 @@ class CommandRegistry:
 
         raise UnknownCommand(name, get_close_matches(name, self._by_name, n=3, cutoff=0.6))
 
-    # -- parsing ---------------------------------------------------------
+    # parsing
 
     @staticmethod
     def is_command(line: str) -> bool:
@@ -145,7 +145,7 @@ class CommandRegistry:
 
         return command, argv, rest
 
-    # -- completion ------------------------------------------------------
+    # completion
 
     def complete(self, line: str) -> list[tuple[str, str]]:
         """``(text, description)`` pairs: command names for the first word, then the command's own."""

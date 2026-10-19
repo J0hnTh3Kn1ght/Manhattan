@@ -50,7 +50,7 @@ class ConsoleApproval:
 
         return WriteDecision.deny("The operator declined this write.")
 
-    # -- presentation ---------------------------------------------------
+    # presentation
 
     def _show(self, request: WriteRequest, full: bool = False) -> None:
         self.console.print()
