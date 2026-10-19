@@ -14,19 +14,14 @@ from typing import Any, Iterable, Iterator, Literal
 
 Role = Literal["system", "user", "assistant", "tool"]
 
-# GLM-class tokenizers average 3.6-4.0 characters per token on mixed text.
-# Only the context meter uses this; server-reported usage replaces it.
-CHARS_PER_TOKEN = 3.8
-
-MESSAGE_TOKEN_OVERHEAD = 4
 
 
-
-def estimate_tokens(text: str | None) -> int:
+def estimate_tokens(text: str | None, chars_per_token: float) -> int:
+    """Rough count for the context meter; server-reported usage replaces it once known."""
     if not text:
         return 0
 
-    return max(1, ceil(len(text) / CHARS_PER_TOKEN))
+    return max(1, ceil(len(text) / chars_per_token))
 
 
 
@@ -68,13 +63,22 @@ class Message:
     name: str | None = None
     created: float = field(default_factory=time)
     interrupted: bool = False
+    #: A tool result trimmed to free context: the model is sent a stub, the transcript keeps the text.
+    elided: bool = False
 
     @property
-    def estimated_tokens(self) -> int:
-        total = MESSAGE_TOKEN_OVERHEAD + estimate_tokens(self.content)
+    def sent_content(self) -> str | None:
+        if self.elided:
+            return '{"elided": "Removed to free context. Call the tool again if you still need it."}'
+
+        return self.content
+
+    def estimated_tokens(self, chars_per_token: float) -> int:
+        # The chat template wraps every message in role and separator tokens.
+        total = 4 + estimate_tokens(self.sent_content, chars_per_token)
 
         for call in self.tool_calls:
-            total += estimate_tokens(call.name) + estimate_tokens(call.arguments)
+            total += estimate_tokens(call.name, chars_per_token) + estimate_tokens(call.arguments, chars_per_token)
 
         return total
 
@@ -82,7 +86,7 @@ class Message:
         payload: dict[str, Any] = {"role": self.role}
 
         # An empty string interoperates better than null on tool-call turns.
-        payload["content"] = self.content if self.content is not None else ""
+        payload["content"] = self.sent_content if self.sent_content is not None else ""
 
         if self.tool_calls:
             payload["tool_calls"] = [call.to_wire() for call in self.tool_calls]
@@ -113,16 +117,25 @@ class ContextStats:
     reserved_output: int
     last_prompt_tokens: int | None
     largest_tool_result: int
+    #: Estimated size of the messages added since the server last counted.
+    unmeasured_tokens: int = 0
 
     @property
     def usable(self) -> int:
         return max(1, self.limit - self.reserved_output)
 
     @property
+    def used_tokens(self) -> int:
+        """The server's last count plus what was added since, else the estimate."""
+        if self.last_prompt_tokens is None:
+            return self.estimated_tokens
+
+        return self.last_prompt_tokens + self.unmeasured_tokens
+
+    @property
     def ratio(self) -> float:
         """Fraction of the usable window consumed, preferring server-reported usage."""
-        tokens = self.last_prompt_tokens if self.last_prompt_tokens is not None else self.estimated_tokens
-        return min(1.0, tokens / self.usable)
+        return min(1.0, self.used_tokens / self.usable)
 
     @property
     def percent(self) -> int:
@@ -143,7 +156,8 @@ class Conversation:
         self._system_prompt = system_prompt
         self._messages: list[Message] = [Message(role="system", content=system_prompt)]
         self.last_prompt_tokens: int | None = None
-        self.last_completion_tokens: int | None = None
+        # How many messages that count covered; None when it was set directly.
+        self._measured: int | None = None
 
     # -- access --------------------------------------------------------
 
@@ -156,10 +170,6 @@ class Conversation:
     @property
     def messages(self) -> tuple[Message, ...]:
         return tuple(self._messages)
-
-    @property
-    def system_prompt(self) -> str:
-        return self._system_prompt
 
     def visible_messages(self) -> tuple[Message, ...]:
         return tuple(m for m in self._messages if m.role != "system")
@@ -184,16 +194,34 @@ class Conversation:
         self._messages.append(message)
         return message
 
-    def clear(self) -> None:
-        self._messages = [Message(role="system", content=self._system_prompt)]
-        self.last_prompt_tokens = None
-        self.last_completion_tokens = None
-
-    def reset(self, system_prompt: str | None = None) -> None:
+    def clear(self, system_prompt: str | None = None) -> None:
+        """Keep only the system message, replaced by ``system_prompt`` when given."""
         if system_prompt is not None:
             self._system_prompt = system_prompt
 
-        self.clear()
+        self._messages = [Message(role="system", content=self._system_prompt)]
+        self.last_prompt_tokens = None
+        self._measured = None
+
+    def elide_oldest_tool_result(self, before: int) -> bool:
+        """Trim the oldest tool result among the first ``before`` messages; False when none is left.
+
+        The server's last count no longer describes what will be sent, so the
+        estimate stands in until the next request is measured.
+        """
+        for message in self._messages[:before]:
+            if message.role == "tool" and not message.elided:
+                message.elided = True
+                self.last_prompt_tokens = None
+                self._measured = None
+                return True
+
+        return False
+
+    def record_prompt_tokens(self, tokens: int) -> None:
+        """The server's count for the conversation as it stands now, before the reply."""
+        self.last_prompt_tokens = tokens
+        self._measured = len(self._messages)
 
     # -- transactional turn support ------------------------------------
 
@@ -239,15 +267,19 @@ class Conversation:
 
     # -- accounting ----------------------------------------------------
 
-    def stats(self, *, limit: int, reserved_output: int = 0) -> ContextStats:
+    def stats(self, *, limit: int, chars_per_token: float, reserved_output: int = 0) -> ContextStats:
         system_tokens = 0
         conversation_tokens = 0
         tool_tokens = 0
         counts = {"user": 0, "assistant": 0, "tool": 0}
         largest_tool_result = 0
+        unmeasured_tokens = 0
 
-        for message in self._messages:
-            tokens = message.estimated_tokens
+        for index, message in enumerate(self._messages):
+            tokens = message.estimated_tokens(chars_per_token)
+
+            if self._measured is not None and index >= self._measured:
+                unmeasured_tokens += tokens
 
             if message.role == "system":
                 system_tokens += tokens
@@ -257,7 +289,7 @@ class Conversation:
 
             if message.role == "tool":
                 tool_tokens += tokens
-                largest_tool_result = max(largest_tool_result, len(message.content or ""))
+                largest_tool_result = max(largest_tool_result, len(message.sent_content or ""))
             else:
                 conversation_tokens += tokens
 
@@ -274,6 +306,7 @@ class Conversation:
             reserved_output=reserved_output,
             last_prompt_tokens=self.last_prompt_tokens,
             largest_tool_result=largest_tool_result,
+            unmeasured_tokens=unmeasured_tokens,
         )
 
     def transcript(self) -> list[dict[str, Any]]:

@@ -11,10 +11,6 @@ import sys
 from contextlib import contextmanager
 from typing import Iterator, TextIO
 
-# Cursor visible, wrap on, attributes reset, alternate screen and bracketed
-# paste off. Written raw so recovery does not depend on the broken library.
-_RESTORE = "\x1b[?25h\x1b[?7h\x1b[0m\x1b[?2004l"
-
 
 
 def supports_ansi(stream: TextIO | None = None) -> bool:
@@ -38,7 +34,7 @@ def restore(stream: TextIO | None = None) -> None:
         return
 
     try:
-        stream.write(_RESTORE)
+        stream.write("\x1b[?25h\x1b[?7h\x1b[0m\x1b[?2004l")
         stream.flush()
     except (OSError, ValueError):
         pass

@@ -5,6 +5,8 @@ from __future__ import annotations
 from os import environ
 from pathlib import Path
 
+from pathguard import STATE_DIR
+
 # ----------------------------------------------------------------------
 # Grimoire endpoint
 #
@@ -28,23 +30,19 @@ GRIMOIRE_BASE_URL = f"http://{ALLOWED_HOST}:{ALLOWED_PORT}"
 
 
 
-def _grimoire_home() -> Path:
-    override = environ.get("GRIMOIRE_HOME")
+def _grimoire_data() -> Path:
+    """GRIMOIRE_DATA, else GRIMOIRE_HOME/data, else $XDG_DATA_HOME/grimoire/data."""
+    if "GRIMOIRE_DATA" in environ:
+        return Path(environ["GRIMOIRE_DATA"]).expanduser()
 
-    if override:
-        return Path(override).expanduser()
+    home = environ.get("GRIMOIRE_HOME")
+    home = Path(home).expanduser() if home else Path(environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "grimoire"
 
-    base = environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share")
-
-    return Path(base) / "grimoire"
+    return home / "data"
 
 
 
-GRIMOIRE_ROOT = _grimoire_home()
-
-GRIMOIRE_DATA_DIR = Path(environ.get("GRIMOIRE_DATA", GRIMOIRE_ROOT / "data")).expanduser()
-
-GRIMOIRE_SOURCES_DIR = GRIMOIRE_DATA_DIR / "sources"
+GRIMOIRE_SOURCES_DIR = _grimoire_data() / "sources"
 
 
 # ----------------------------------------------------------------------
@@ -79,12 +77,9 @@ KNOWLEDGE_DIR = Path(__file__).resolve().parent.parent
 EXCLUDED_KNOWLEDGE_DIRS: frozenset[str] = frozenset({"gateway", "offensive-security", "__pycache__"})
 
 #: Written only by knowledge-index; the agent has no path that writes here.
-KNOWLEDGE_INDEX_PATH = Path(environ.get("MANHATTAN_STATE_DIR", Path.home() / ".local" / "state" / "manhattan")).expanduser() / "knowledge.db"
+KNOWLEDGE_INDEX_PATH = STATE_DIR / "knowledge.db"
 
 SKIPPED_SUBDIRS: frozenset[str] = frozenset({".git", ".github", "__pycache__", "node_modules", ".venv", "venv", ".idea", ".vscode"})
-
-#: PDFs and images may live in knowledge/ but are not indexed locally.
-INDEXABLE_EXTENSIONS: frozenset[str] = LOCAL_TEXT_EXTENSIONS
 
 
 # ----------------------------------------------------------------------
@@ -94,12 +89,14 @@ INDEXABLE_EXTENSIONS: frozenset[str] = LOCAL_TEXT_EXTENSIONS
 DEFAULT_LIMIT = 5
 MAX_LIMIT = 8
 
-MAX_DOCUMENT_CHARS = 8_000
-MAX_CONTEXT_CHARS = 24_000
+# Tool reads, also declared in the knowledge_read schema and bounding
+# agent.read_chars. read() itself stays lossless.
+MIN_TOOL_READ_CHARS = 1_000
+DEFAULT_TOOL_READ_CHARS = 12_000
+MAX_TOOL_READ_CHARS = 16_000
 
 MAX_SNIPPET_CHARS = 600
 
 HTTP_TIMEOUT = 5
 
-#: Source trees hold multi-megabyte binaries; one read must not load them.
 MAX_LOCAL_DOCUMENT_BYTES = 2_000_000

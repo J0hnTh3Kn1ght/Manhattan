@@ -14,15 +14,16 @@ from rich.text import Text
 
 from workspace.approval import WriteDecision, WriteRequest
 
-MAX_PREVIEW_LINES = 40
+from ..config import UIConfig
 
 
 
 
 
 class ConsoleApproval:
-    def __init__(self, console: Console, renderer=None) -> None:
+    def __init__(self, console: Console, ui: UIConfig, renderer=None) -> None:
         self.console = console
+        self.ui = ui
         #: Its live region is dropped so the prompt is not drawn under a spinner.
         self.renderer = renderer
 
@@ -34,22 +35,17 @@ class ConsoleApproval:
 
         try:
             answer = self._ask()
+
+            if answer == "full":
+                self._show(request, full=True)
+                answer = self._ask()
         except (EOFError, KeyboardInterrupt):
             # No answer is not a yes.
             self.console.print()
             return WriteDecision.deny("Interrupted; nothing was written.")
 
-        if answer == "full":
-            self._show(request, full=True)
-
-            try:
-                answer = self._ask()
-            except (EOFError, KeyboardInterrupt):
-                self.console.print()
-                return WriteDecision.deny("Interrupted; nothing was written.")
-
         if answer == "approve":
-            self.console.print(Text(f"  writing {request.project}/{request.path}", style="dim"))
+            self.console.print(Text(f"  writing {request.project}/{request.path}", style="manhattan.detail"))
             return WriteDecision.allow()
 
         return WriteDecision.deny("The operator declined this write.")
@@ -58,24 +54,24 @@ class ConsoleApproval:
 
     def _show(self, request: WriteRequest, full: bool = False) -> None:
         self.console.print()
-        self.console.print(Text.assemble(("Write ", "bold color(39)"), (f"{request.project}/{request.path}", "color(75)")))
-        self.console.print(Text(f"  {request.summary()}", style="dim"))
+        self.console.print(Text.assemble(("Write ", "manhattan.label"), (f"{request.project}/{request.path}", "manhattan.key")))
+        self.console.print(Text(f"  {request.summary()}", style="manhattan.detail"))
         self.console.print()
 
         lines = request.diff()
 
         if not lines:
-            self.console.print(Text("  (no change)", style="dim"))
+            self.console.print(Text("  (no change)", style="manhattan.detail"))
             return
 
-        body = lines if full else lines[:MAX_PREVIEW_LINES]
+        body = lines if full else lines[: self.ui.diff_preview_lines]
 
         self.console.print(Syntax("\n".join(body), "diff", theme="ansi_dark", background_color="default", word_wrap=True))
 
         hidden = len(lines) - len(body)
 
         if hidden > 0:
-            self.console.print(Text(f"  … {hidden} more lines", style="dim"))
+            self.console.print(Text(f"  … {hidden} more lines", style="manhattan.detail"))
 
         self.console.print()
 
@@ -101,7 +97,7 @@ class ConsoleApproval:
                     pass
 
     def _read_answer(self) -> str:
-        prompt = Text.assemble(("  [", "dim"), ("y", "bold"), ("]es  [", "dim"), ("n", "bold"), ("]o  [", "dim"), ("d", "bold"), ("]iff in full  ", "dim"))
+        prompt = Text.assemble(("  [", "manhattan.detail"), ("y", "bold"), ("]es  [", "manhattan.detail"), ("n", "bold"), ("]o  [", "manhattan.detail"), ("d", "bold"), ("]iff in full  ", "manhattan.detail"))
         self.console.print(prompt, end="")
 
         answer = input().strip().lower()

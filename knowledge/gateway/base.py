@@ -12,10 +12,11 @@ from typing import Any
 
 from pathguard import validate_relative_path
 
-from .config import DEFAULT_LIMIT, MAX_CONTEXT_CHARS, MAX_DOCUMENT_CHARS
+from .config import DEFAULT_LIMIT, DEFAULT_TOOL_READ_CHARS
 from .errors import GatewayError, InvalidDocument
-from .gateway import DEFAULT_TOOL_READ_CHARS, KnowledgeGateway
+from .gateway import KnowledgeGateway
 from .local import LocalKnowledge
+from .paths import bounded_read
 
 
 
@@ -91,75 +92,10 @@ class KnowledgeBase:
             # Echo the validated forms: the model cites and re-sends them.
             source = source.strip()
             path = str(validate_relative_path(path))
-            content = self.local.read(source, path)
-            truncated = len(content) > max_chars
 
-            return {
-                "source": source,
-                "path": path,
-                "content": content[:max_chars] if truncated else content,
-                "truncated": truncated,
-                "content_chars": min(len(content), max_chars),
-                "origin": "local",
-            }
+            return {**bounded_read(source, path, self.local.read(source, path), max_chars), "origin": "local"}
 
         return self.grimoire.read_for_tool(source=source, path=path, max_chars=max_chars)
-
-    # ------------------------------------------------------------------
-    # Retrieval convenience (operator-facing)
-    # ------------------------------------------------------------------
-
-    def retrieve(self, query: str, category: str | None = None, limit: int = DEFAULT_LIMIT) -> list[dict[str, Any]]:
-        documents: list[dict[str, Any]] = []
-        total_chars = 0
-
-        for result in self.search(query, category=category, limit=limit):
-            remaining = MAX_CONTEXT_CHARS - total_chars
-
-            if remaining <= 0:
-                break
-
-            try:
-                content = self.read(result["source"], result["path"])
-            except (GatewayError, ValueError):
-                continue
-
-            content = content[: min(MAX_DOCUMENT_CHARS, remaining)]
-            documents.append({**result, "content": content})
-            total_chars += len(content)
-
-        return documents
-
-    def retrieve_text(self, query: str, category: str | None = None, limit: int = DEFAULT_LIMIT) -> str:
-        documents = self.retrieve(query, category=category, limit=limit)
-
-        if not documents:
-            return ""
-
-        blocks: list[str] = []
-        used = 0
-
-        for index, document in enumerate(documents, start=1):
-            block = (
-                f"===== KNOWLEDGE DOCUMENT {index} =====\n"
-                f"Source: {document.get('source', '')}\n"
-                f"Title: {document.get('title', '')}\n"
-                f"Category: {document.get('category', '')}\n"
-                f"Path: {document.get('path', '')}\n"
-                f"\n"
-                f"{document.get('content', '')}\n"
-                f"===== END DOCUMENT {index} ====="
-            )
-
-            cost = len(block) + (2 if blocks else 0)
-
-            if used + cost > MAX_CONTEXT_CHARS:
-                break
-
-            blocks.append(block)
-            used += cost
-
-        return "\n\n".join(blocks)
 
     # ------------------------------------------------------------------
     # Status

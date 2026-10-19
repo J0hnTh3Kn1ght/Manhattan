@@ -18,7 +18,7 @@ from typing import Any, Iterator
 from .config import (
     DOCUMENT_EXTENSIONS,
     EXCLUDED_KNOWLEDGE_DIRS,
-    INDEXABLE_EXTENSIONS,
+    LOCAL_TEXT_EXTENSIONS,
     KNOWLEDGE_DIR,
     KNOWLEDGE_INDEX_PATH,
     MAX_LOCAL_DOCUMENT_BYTES,
@@ -28,12 +28,7 @@ from .config import (
 from pathguard import validate_segment_name
 
 from .errors import InvalidDocument, KnowledgeUnavailable
-from .paths import resolve_document
-
-MAX_INDEXED_FILES = 20_000
-
-#: Enough for snippets without copying the whole corpus into the index.
-MAX_INDEXED_CHARS = 200_000
+from .paths import read_document, resolve_document
 
 
 
@@ -194,7 +189,8 @@ class LocalKnowledge:
                     stack.append(entry)
                     continue
 
-                if entry.suffix.lower() in INDEXABLE_EXTENSIONS:
+                # PDFs and notebooks may live in knowledge/ but are not indexed locally.
+                if entry.suffix.lower() in LOCAL_TEXT_EXTENSIONS:
                     yield entry
 
     # ------------------------------------------------------------------
@@ -235,7 +231,7 @@ class LocalKnowledge:
                 source_root = self.root / source
 
                 for file in self._walk(source_root):
-                    if documents >= MAX_INDEXED_FILES:
+                    if documents >= 20_000:
                         skipped += 1
                         continue
 
@@ -251,8 +247,9 @@ class LocalKnowledge:
 
                     relative = file.relative_to(source_root).as_posix()
 
+                    # Enough for snippets without copying the whole corpus into the index.
                     connection.execute(
-                        "insert into docs (source, title, path, body) values (?, ?, ?, ?)", (source, _title_of(file, text), relative, text[:MAX_INDEXED_CHARS])
+                        "insert into docs (source, title, path, body) values (?, ?, ?, ?)", (source, _title_of(file, text), relative, text[:200_000])
                     )
                     documents += 1
 
@@ -327,17 +324,4 @@ class LocalKnowledge:
         if not candidate.is_file():
             raise InvalidDocument(f"Document not found: {source}:{path}")
 
-        try:
-            size = candidate.stat().st_size
-        except OSError as exc:
-            raise InvalidDocument(f"Unable to read document: {source}:{path}") from exc
-
-        if size > MAX_LOCAL_DOCUMENT_BYTES:
-            raise InvalidDocument(f"Document exceeds the maximum readable size ({MAX_LOCAL_DOCUMENT_BYTES} bytes): {source}:{path}")
-
-        try:
-            return candidate.read_text(encoding="utf-8-sig")
-        except UnicodeDecodeError as exc:
-            raise InvalidDocument(f"Document is not valid UTF-8: {source}:{path}") from exc
-        except OSError as exc:
-            raise InvalidDocument(f"Unable to read document: {source}:{path}") from exc
+        return read_document(candidate, f"{source}:{path}")

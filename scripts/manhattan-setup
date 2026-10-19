@@ -540,9 +540,6 @@ absolute_model_path() {
 
 # ---------------------------------------------------------------------------
 # Packages
-#
-# llama.cpp needs a C/C++ toolchain, CMake and OpenSSL headers; the Vulkan
-# backend needs the loader, headers, SPIR-V headers and glslc.
 # ---------------------------------------------------------------------------
 
 
@@ -575,6 +572,12 @@ packages_for() {
             ;;
         pacman:driver-intel)
             echo "vulkan-intel"
+            ;;
+        apt:sensors)
+            echo "lm-sensors"
+            ;;
+        dnf:sensors | pacman:sensors)
+            echo "lm_sensors"
             ;;
     esac
 }
@@ -729,8 +732,11 @@ step_packages() {
         done
     fi
 
+    _sensors="$(packages_for "$FAMILY" sensors)"
+
     _missing_base="$(missing_from "$_base")"
     _missing_vulkan="$(missing_from "$_wanted_vulkan")"
+    _missing_sensors="$(missing_from "$_sensors")"
 
     mh_field "manager" "$FAMILY"
     mh_field "build tools" "$(printf '%s' "$_base" | wc -w | tr -d ' ') packages, $(printf '%s' "$_missing_base" | wc -w | tr -d ' ') missing"
@@ -739,10 +745,12 @@ step_packages() {
         mh_field "vulkan" "$(printf '%s' "$_wanted_vulkan" | wc -w | tr -d ' ') packages, $(printf '%s' "$_missing_vulkan" | wc -w | tr -d ' ') missing"
     fi
 
-    if [ -z "$_missing_base$_missing_vulkan" ]; then
+    mh_field "sensors" "$_sensors${_missing_sensors:+, missing}"
+
+    if [ -z "$_missing_base$_missing_vulkan$_missing_sensors" ]; then
         mh_ok "Everything is already installed."
     else
-        mh_note "to install: $_missing_base $_missing_vulkan"
+        mh_note "to install: $_missing_base $_missing_vulkan $_missing_sensors"
 
         if ! ask "Install the missing packages now" Y; then
             mh_warn "Packages not installed; later steps may fail."
@@ -762,6 +770,12 @@ step_packages() {
                 mh_warn "Continuing with a CPU-only build."
                 BACKEND=cpu
             fi
+        fi
+
+        # Only the hardware monitor needs these; setup carries on without them.
+        if [ -n "$_missing_sensors" ]; then
+            install_packages "Installing sensor support" "$_missing_sensors" ||
+                mh_warn "lm-sensors could not be installed; the hardware monitor may show fewer readings."
         fi
     fi
 
@@ -969,6 +983,36 @@ catalog_lookup() {
     M_REPO="$(printf '%s' "$_line" | cut -d'|' -f2)"
     M_FILE="$(printf '%s' "$_line" | cut -d'|' -f3)"
     M_DIR="$(printf '%s' "$_line" | cut -d'|' -f4)"
+}
+
+
+
+# Matched against the lowercased file name, so presets and any Hugging Face
+# GGUF share one table. chars_per_token feeds the agent's context estimate;
+# tool_call_marker is the text it withholds when the model writes a tool call
+# on a round without tools. Whitespace-separated: the marker holds no spaces.
+#
+# pattern (ERE)                              chars_per_token  tool_call_marker
+model_families() {
+    cat <<'EOF'
+glm                                          3.8              <tool_call>
+qwen                                         3.8              <tool_call>
+gpt-oss                                      4.0              to=functions.
+mistral|devstral|magistral|ministral         3.8              [TOOL_CALLS]
+EOF
+}
+
+
+
+model_family() {
+    _lower="$(basename "$1" | tr 'A-Z' 'a-z')"
+
+    model_families | while read -r _pattern _ratio _marker; do
+        if printf '%s' "$_lower" | grep -Eq "$_pattern"; then
+            printf '%s %s\n' "$_ratio" "$_marker"
+            break
+        fi
+    done
 }
 
 
@@ -1380,10 +1424,48 @@ replace_or_append() {
 
 
 
+set_model_setting() {
+    # set_model_setting <key> <TOML value>: replaces the key inside [model], or
+    # adds it at the end of that table, never under another one.
+    _tmp="$AGENT_TOML.setup-tmp"
+
+    # Blank lines are held back so an added key lands before the gap, not after it.
+    # Hand edits are matched whatever their spacing, so no duplicate key is added.
+    awk -v key="$1" -v line="$1 = $2" '
+        /^$/ { blanks = blanks "\n"; next }
+        /^\[/ {
+            if (table == "[model]" && !done) { print line; done = 1 }
+            table = $0
+            sub(/[ \t]*(#.*)?$/, "", table)
+        }
+        table == "[model]" && $0 ~ ("^[ \t]*" key "[ \t]*=") {
+            printf "%s", blanks
+            blanks = ""
+            if (!done) print line
+            done = 1
+            next
+        }
+        { printf "%s%s\n", blanks, $0; blanks = "" }
+        END {
+            if (!done) {
+                if (table != "[model]") print "\n[model]"
+                print line
+            }
+            printf "%s", blanks
+        }
+    ' "$AGENT_TOML" >"$_tmp"
+
+    cat "$_tmp" >"$AGENT_TOML"
+    rm -f "$_tmp"
+}
+
+
+
 set_active_model() {
     _relative="$1"
     _name="$(display_name "$_relative")"
     _current="$(active_model_file)"
+    _family="$(model_family "$_relative")"
 
     if [ "$_current" = "$_relative" ]; then
         mh_ok "Active model: $_name"
@@ -1392,11 +1474,22 @@ set_active_model() {
 
     if [ "$DRY_RUN" = 1 ]; then
         mh_note "would set MODEL_FILE=$_relative and display_name \"$_name\""
+        [ -z "$_family" ] || mh_note "would set chars_per_token ${_family%% *} and tool_call_marker \"${_family#* }\""
         return 0
     fi
 
     replace_or_append "$PROFILES" "MODEL_FILE=" "MODEL_FILE=$_relative"
-    replace_or_append "$AGENT_TOML" "display_name = " "display_name = \"$_name\""
+    set_model_setting display_name "\"$_name\""
+
+    if [ -n "$_family" ]; then
+        set_model_setting chars_per_token "${_family%% *}"
+        set_model_setting tool_call_marker "\"${_family#* }\""
+        mh_field "tokenizer" "${_family%% *} characters per token"
+        mh_field "tool calls" "${_family#* }"
+    else
+        mh_warn "Unknown model family: chars_per_token and tool_call_marker were left as they are."
+        mh_note "Check them under [model] in config/agent.toml."
+    fi
 
     mh_ok "Active model: $_name"
     mh_note "config/profiles.conf and config/agent.toml updated."

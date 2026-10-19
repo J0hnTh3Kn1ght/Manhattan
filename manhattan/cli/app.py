@@ -11,15 +11,15 @@ from typing import Any, Sequence
 from rich.console import Console
 
 from ..agent import Agent, ToolRegistry, LlamaServerClient
-from ..agent.prompts import SYSTEM_PROMPT
 from ..config import Config, ConfigError, apply_setting, load_config
 from ..security import SecurityViolation
 from workspace import Workspace
 from .commands import CommandContext, CommandRegistry, UnknownCommand, build_registry, report_unknown
 from .history import SessionRecord, SessionStore, create_input_history
-from .input import InputSession
-from .render import MANHATTAN_THEME, ConsoleRenderer
+from .input import InputSession, build_prompt_style
+from .render import ConsoleRenderer, build_theme
 from .approval import AutoDeny, ConsoleApproval
+from .hardware import HardwareMonitor
 from .terminal import terminal_guard
 
 
@@ -33,16 +33,21 @@ class ManhattanApp:
         self.config_path = config_path
         #: Reapplied after a reload so /reset keeps --debug and --no-color.
         self.cli_overrides = dict(cli_overrides or {})
-        self.ui = ConsoleRenderer(config, console=console)
+        #: /config set changes this session; /config save writes them over what the files say.
+        self.session_settings: dict[str, str] = {}
+        self.prompt_style = build_prompt_style(config.ui.prompt_style)
+        self.hardware = HardwareMonitor(lambda: self.config.hardware_monitoring.interval)
+        self.ui = ConsoleRenderer(config, console=console, hardware=self.hardware)
         self.commands: CommandRegistry = build_registry()
 
         self.transport = LlamaServerClient(config.model)
         self.tools = ToolRegistry(config.agent, workspace=self._build_workspace())
-        self.agent = Agent(config, self.transport, self.tools, system_prompt=SYSTEM_PROMPT)
+        self.agent = Agent(config, self.transport, self.tools)
 
         self.sessions = SessionStore(config.history)
 
         self._input: InputSession | None = None
+        self._theme_reloaded = False
         self._interrupts_at_prompt = 0
         self._turn_interrupts = 0
 
@@ -56,7 +61,7 @@ class ManhattanApp:
 
         # A session that cannot ask must not write.
         if self.ui.interactive:
-            policy = ConsoleApproval(self.ui.console, renderer=self.ui)
+            policy = ConsoleApproval(self.ui.console, self.config.ui, renderer=self.ui)
         else:
             policy = AutoDeny()
 
@@ -70,7 +75,7 @@ class ManhattanApp:
     def input(self) -> InputSession:
         """Built on first use: it touches stdin, which ``--status`` and ``--prompt`` must not."""
         if self._input is None:
-            self._input = InputSession(self.config, self.commands, create_input_history(self.config.history), context_hint=self._context_hint)
+            self._input = InputSession(self.config, self.commands, create_input_history(self.config.history), self.prompt_style, context_hint=self._context_hint, hardware=self.hardware)
 
         return self._input
 
@@ -106,7 +111,7 @@ class ManhattanApp:
         return bool(local["indexed"] or grimoire["available"]), " · ".join(parts)
 
     def show_banner(self) -> None:
-        info = self.transport.server_info()
+        info = self.agent.server_info()
 
         if info.reachable:
             subtitle = f"{info.model or self.config.model.display_name}"
@@ -120,7 +125,7 @@ class ManhattanApp:
             self.ui.dim("  Start the backend with `ai-start`, then try again.")
 
     def show_status(self) -> None:
-        info = self.transport.server_info()
+        info = self.agent.server_info()
         stats = self.agent.context_stats()
         available, detail = self.knowledge_status()
 
@@ -128,7 +133,7 @@ class ManhattanApp:
             ("Model", info.model or self.config.model.display_name),
             ("Backend", "llama-server" if info.reachable else "llama-server (offline)"),
             ("Endpoint", self.config.model.endpoint),
-            ("Context", f"{self.config.model.context_tokens} tokens · {stats.percent}% used"),
+            ("Context", f"{stats.limit} tokens · {stats.percent}% used"),
             ("Knowledge", detail if available else f"unavailable ({detail})"),
             ("Tools", f"{len(self.tools.names)} enabled: {', '.join(self.tools.names)}"),
             ("Session", f"{len(self.agent.conversation.visible_messages())} messages · {self.agent.turns} turns"),
@@ -152,6 +157,26 @@ class ManhattanApp:
     def on_config_changed(self) -> None:
         """Re-apply settings that other components cache."""
         self.ui.console.no_color = not self.config.ui.color
+
+    def reload_styles(self) -> None:
+        """Rebuild the theme and prompt style after /reset; an invalid one keeps the current styles."""
+        try:
+            theme = build_theme(self.config.ui.theme)
+            style = build_prompt_style(self.config.ui.prompt_style)
+        except ConfigError as exc:
+            self.ui.error(f"Styles not reloaded: {exc}")
+            return
+
+        # Replaces the theme pushed by an earlier reload; the one built at startup stays underneath.
+        if self._theme_reloaded:
+            self.ui.console.pop_theme()
+
+        self.ui.console.push_theme(theme)
+        self._theme_reloaded = True
+        self.prompt_style = style
+
+        if self._input is not None:
+            self._input.session.style = style
 
     # -- turn execution -----------------------------------------------------
 
@@ -202,6 +227,10 @@ class ManhattanApp:
                     signal(SIGINT, previous)
                 except (ValueError, TypeError):
                     pass
+
+        # After every turn, not only at exit: closing the terminal or losing an SSH
+        # session ends the process without the shutdown save. A no-op when off.
+        self.save_session()
 
     def run_command(self, line: str) -> bool:
         """Execute a slash command. Returns ``True`` when the app should exit."""
@@ -276,6 +305,8 @@ class ManhattanApp:
             self.run_turn(text)
 
     def _shutdown(self) -> None:
+        self.hardware.close()
+
         if not self.config.history.persist_session:
             return
 
@@ -333,10 +364,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     for key, value in overrides.items():
         apply_setting(config, key, value)
 
-    console = Console(theme=MANHATTAN_THEME, no_color=not config.ui.color, highlight=False, soft_wrap=False)
-
     try:
+        console = Console(theme=build_theme(config.ui.theme), no_color=not config.ui.color, highlight=False, soft_wrap=False)
         app = ManhattanApp(config, console=console, config_path=config_path, cli_overrides=overrides)
+    except ConfigError as exc:
+        print(f"Configuration error: {exc}", file=sys.stderr)
+        return 2
     except SecurityViolation as exc:
         print(f"Refused: {exc}", file=sys.stderr)
         return 2

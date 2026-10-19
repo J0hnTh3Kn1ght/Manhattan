@@ -23,7 +23,6 @@
 ● [Configuration](#configuration)<br>
 ● [Security model](#security-model)<br>
 ● [Project layout](#project-layout)<br>
-● [Development](#development)<br>
 ● [Troubleshooting](#troubleshooting)
 
 ---
@@ -164,34 +163,57 @@ Split models (`-00001-of-0000N.gguf`) are downloaded part by part. Set
 
 ## Knowledge base
 
-The agent reads from two independent sources. Neither is indexed
-automatically, and the agent cannot index anything itself.
+The agent answers from two libraries. It can only read them: nothing is
+added or changed without you.
 
-● **Grimoire.** A corpus of more than twenty security knowledge bases
-(HackTricks, PayloadsAllTheThings, OWASP guides and others), served on
-`127.0.0.1:8000`.
+● **Grimoire.** Manhattan is built with security work in mind, so it comes
+with Grimoire: an offline library of more than twenty cybersecurity
+references, such as HackTricks, PayloadsAllTheThings and the OWASP guides.
 
-● **Local notes.** Your own documents, one folder per source under
-`knowledge/`:
+● **Your notes.** Your own documents, kept in `knowledge/`. When both
+libraries have an answer, your notes come first.
+
+### Adding knowledge
+
+| You have | Put it in | Then run |
+| --- | --- | --- |
+| Notes and text documents | `knowledge/<folder>/` | `knowledge-index --local` |
+| PDFs | Grimoire's `custom/` folder | `knowledge-index --grimoire` |
+| A git repository | Grimoire's `sources.yaml` | `grimoire update` |
+
+New files are found only after the command runs. `knowledge-index` alone
+refreshes both libraries.
+
+**Your notes.** One folder per topic; the folder name becomes the source the
+agent cites.
 
 ```
 knowledge/
   rust/          source "rust"
-  security/      source "security"
   my-notes/      source "my-notes"
 ```
 
-Add files, then rebuild the index:
+Markdown, reStructuredText, AsciiDoc, YAML, JSON, CSV and plain text are
+indexed. PDFs placed here are skipped: give them to Grimoire instead.
 
-```sh
-knowledge-index              # both sources
-knowledge-index --local      # only knowledge/
-knowledge-index --grimoire   # only the Grimoire corpus
+**Grimoire.** Its files live in `~/.local/share/grimoire/`. There are two
+ways in:
+
+● **Drop files** (Markdown or PDF) into `custom/`, then run
+`knowledge-index --grimoire`.
+
+● **Register a git repository** in `sources.yaml`, then run
+`grimoire update` to download and index it:
+
+```yaml
+- name: my-wiki
+  title: My Wiki
+  repo: https://github.com/me/my-wiki
+  category: custom
 ```
 
-Indexed formats: Markdown, reStructuredText, AsciiDoc, YAML, JSON, CSV and
-plain text. PDFs and notebooks are read through Grimoire, which extracts
-their text.
+For a folder already on your machine, write `type: local` and
+`path: /home/me/wiki` instead of `repo:`.
 
 ## Workspace
 
@@ -249,8 +271,9 @@ Settings load in this order, later ones winning: built-in defaults,
 `config/agent.toml`, the user file, `MANHATTAN_*` environment variables,
 then `/config set` for the current session.
 
-Keep `CTX_SIZE` in `profiles.conf` equal to `model.context_tokens` in
-`agent.toml`, so the agent's context meter matches the server.
+The context window is set once, with `CTX_SIZE` in `profiles.conf`; the agent
+reads it from the server. `model.context_tokens` only applies while the server
+does not report one.
 
 Prompt history and transcripts are not written to disk unless you enable
 `history.persist_input` or `history.persist_session`.
@@ -287,7 +310,6 @@ workspace/          the approved write path into projects/
 pathguard.py        shared path validation
 config/             agent and server settings, pinned commits
 scripts/            setup, server and tool launchers
-tests/              offline test suite
 projects/           folders the agent may work on
 docs/               images used by this document
 ```
@@ -296,20 +318,8 @@ Created by setup and not part of the source: `.venv/`, `llama.cpp/`,
 `models/`, `logs/` and `knowledge/offensive-security/grimoire/`.
 
 Dependencies flow one way, `cli` to `agent` to `gateway`. The agent core
-knows nothing about terminals.
-
-## Development
-
-```sh
-.venv/bin/python -m pytest
-```
-
-The suite runs offline. The model transport and the knowledge gateway are
-replaced by fakes, so the agent loop, tool dispatch, failure paths,
-interruption, rendering and the shell tools are all covered without a
-server.
-
-Shell tools are POSIX `sh` with English-only output; the tests enforce both.
+knows nothing about terminals. Shell tools are POSIX `sh` with English-only
+output.
 
 ## Troubleshooting
 

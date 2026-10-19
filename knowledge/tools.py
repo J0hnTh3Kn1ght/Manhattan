@@ -1,9 +1,11 @@
+"""The knowledge tool schemas the model is offered, and their dispatcher."""
+
 from __future__ import annotations
 
-from json import dumps
 from typing import Any
 
 from .gateway import GatewayError, KnowledgeBase
+from .gateway.config import DEFAULT_LIMIT, DEFAULT_TOOL_READ_CHARS, MAX_LIMIT, MAX_TOOL_READ_CHARS, MIN_TOOL_READ_CHARS
 
 
 KNOWLEDGE_TOOLS: list[dict[str, Any]] = [
@@ -22,7 +24,7 @@ KNOWLEDGE_TOOLS: list[dict[str, Any]] = [
                 "properties": {
                     "query": {"type": "string", "description": "Concise search query using the concepts you need to investigate."},
                     "category": {"type": "string", "description": "Optional Grimoire category, such as wikis, dfir, wireless, re-tools."},
-                    "limit": {"type": "integer", "description": "Maximum number of results. Use 3-5 normally.", "minimum": 1, "maximum": 8},
+                    "limit": {"type": "integer", "description": "Maximum number of results. Use 3-5 normally.", "minimum": 1, "maximum": MAX_LIMIT},
                 },
                 "required": ["query"],
                 "additionalProperties": False,
@@ -47,8 +49,8 @@ KNOWLEDGE_TOOLS: list[dict[str, Any]] = [
                     "max_chars": {
                         "type": "integer",
                         "description": "Maximum amount of document text to return. Use 8000-12000 normally.",
-                        "minimum": 1000,
-                        "maximum": 16000,
+                        "minimum": MIN_TOOL_READ_CHARS,
+                        "maximum": MAX_TOOL_READ_CHARS,
                     },
                 },
                 "required": ["source", "path"],
@@ -63,40 +65,20 @@ KNOWLEDGE_TOOLS: list[dict[str, Any]] = [
 
 
 class KnowledgeToolDispatcher:
+    """Answers with a payload, ``{"error": ...}`` for ordinary failures; never raises them."""
+
     def __init__(self, gateway: KnowledgeBase | None = None) -> None:
         self.gateway = gateway if gateway is not None else KnowledgeBase()
 
-    def call(self, name: str, arguments: dict[str, Any]) -> str:
+    def call(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         try:
             if name == "knowledge_search":
-                return self._search(arguments)
+                return self.gateway.search_for_tool(query=arguments.get("query"), category=arguments.get("category"), limit=arguments.get("limit", DEFAULT_LIMIT))
 
             if name == "knowledge_read":
-                return self._read(arguments)
+                return self.gateway.read_for_tool(source=arguments.get("source"), path=arguments.get("path"), max_chars=arguments.get("max_chars", DEFAULT_TOOL_READ_CHARS))
 
-            return self._error(f"Unknown tool: {name}")
+            return {"error": f"Unknown tool: {name}"}
 
         except (GatewayError, ValueError, TypeError) as exc:
-            return self._error(str(exc))
-
-    def _search(self, arguments: dict[str, Any]) -> str:
-        query = arguments.get("query")
-        category = arguments.get("category")
-        limit = arguments.get("limit", 5)
-
-        result = self.gateway.search_for_tool(query=query, category=category, limit=limit)
-
-        return dumps(result, ensure_ascii=False)
-
-    def _read(self, arguments: dict[str, Any]) -> str:
-        source = arguments.get("source")
-        path = arguments.get("path")
-        max_chars = arguments.get("max_chars", 12000)
-
-        result = self.gateway.read_for_tool(source=source, path=path, max_chars=max_chars)
-
-        return dumps(result, ensure_ascii=False)
-
-    @staticmethod
-    def _error(message: str) -> str:
-        return dumps({"error": message}, ensure_ascii=False)
+            return {"error": str(exc)}

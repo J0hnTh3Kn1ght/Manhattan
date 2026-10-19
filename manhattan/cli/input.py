@@ -6,10 +6,12 @@ continues the line; an open code fence keeps the prompt open.
 
 from __future__ import annotations
 
+from re import fullmatch
 from dataclasses import dataclass
 from typing import Callable, Iterable
 
 from prompt_toolkit import PromptSession
+from prompt_toolkit.application import get_app
 from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
 from prompt_toolkit.completion import Completer, Completion
 from prompt_toolkit.document import Document
@@ -19,12 +21,12 @@ from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.keys import Keys
 from prompt_toolkit.styles import Style
 
-from ..config import Config
+from ..config import Config, ConfigError
 from .commands import CommandRegistry
+from .hardware import HardwareMonitor, status_segments
 
-# Same colours as manhattan.cli.render.MANHATTAN_THEME.
-PROMPT_STYLE = Style.from_dict(
-    {
+def build_prompt_style(overrides: dict[str, str]) -> Style:
+    defaults = {
         "prompt": "bold #00afff",
         "continuation": "ansibrightblack",
         "rprompt": "ansibrightblack",
@@ -33,8 +35,22 @@ PROMPT_STYLE = Style.from_dict(
         "completion-menu.meta.completion": "bg:ansiblack ansibrightblack",
         "completion-menu.meta.completion.current": "bg:#5fafff ansiblack",
         "bottom-toolbar": "noreverse ansibrightblack",
+        "hw.label": "#00afff",
+        "hw.bar": "#5fafff",
+        "hw.value": "ansibrightblack",
+        "hw.warn": "ansiyellow",
+        "hw.hot": "ansired bold",
     }
-)
+
+    for name in overrides:
+        # prompt_toolkit checks class names with an assert, which python -O strips.
+        if not fullmatch(r"[a-z0-9._-]+", name):
+            raise ConfigError(f"ui.prompt_style: invalid style name {name!r}; use lowercase letters, digits, '.', '_' and '-'.")
+
+    try:
+        return Style.from_dict({**defaults, **overrides})
+    except ValueError as exc:
+        raise ConfigError(f"ui.prompt_style: {exc}") from exc
 
 
 
@@ -110,20 +126,17 @@ class InputResult:
     eof: bool = False
     interrupted: bool = False
 
-    @property
-    def submitted(self) -> bool:
-        return bool(self.text.strip()) and not (self.eof or self.interrupted)
-
 
 
 
 
 class InputSession:
-    def __init__(self, config: Config, registry: CommandRegistry, history: History, *, context_hint: Callable[[], str] | None = None) -> None:
+    def __init__(self, config: Config, registry: CommandRegistry, history: History, style: Style, *, context_hint: Callable[[], str] | None = None, hardware: HardwareMonitor | None = None) -> None:
         self.config = config
         self.registry = registry
         #: Short right-hand status string, or "" for none.
         self.context_hint = context_hint
+        self.hardware = hardware
 
         self.session: PromptSession[str] = PromptSession(
             history=history,
@@ -131,7 +144,7 @@ class InputSession:
             complete_while_typing=True,
             auto_suggest=AutoSuggestFromHistory(),
             key_bindings=self._key_bindings(),
-            style=PROMPT_STYLE,
+            style=style,
             multiline=True,
             prompt_continuation=self._continuation,
             wrap_lines=True,
@@ -200,12 +213,36 @@ class InputSession:
 
         return FormattedText([("class:rprompt", f" {hint} ")])
 
+    def _toolbar(self) -> FormattedText:
+        if self.hardware is None:
+            return FormattedText([])
+
+        try:
+            columns = get_app().output.get_size().columns
+            segments = status_segments(self.hardware.snapshot(), columns - 1, self.config.hardware_monitoring)
+        except Exception:  # noqa: BLE001
+            return FormattedText([])
+
+        return FormattedText([(f"class:hw.{level}", text) for level, text in segments])
+
+    def _apply_toolbar(self) -> float:
+        """Show or hide the toolbar for this prompt; returns the refresh interval, 0 for none."""
+        if not self.config.hardware_monitoring.enabled or self.hardware is None:
+            # prompt() treats None as "unchanged", so the attribute is set directly.
+            self.session.bottom_toolbar = None
+            return 0
+
+        self.session.bottom_toolbar = self._toolbar
+        return self.hardware.interval()
+
     # -- reading -------------------------------------------------------------
 
     def read(self) -> InputResult:
         """Read one prompt. Ctrl+C and Ctrl+D come back as flags, never as exceptions."""
+        refresh = self._apply_toolbar()
+
         try:
-            text = self.session.prompt(FormattedText([("class:prompt", "\nYou"), ("", "> ")]), rprompt=self._rprompt)
+            text = self.session.prompt(FormattedText([("class:prompt", "\nYou"), ("", "> ")]), rprompt=self._rprompt, refresh_interval=refresh)
         except KeyboardInterrupt:
             return InputResult(interrupted=True)
         except EOFError:

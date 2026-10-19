@@ -15,7 +15,7 @@ from typing import Any, Generator, Iterator
 
 from ..config import Config
 from .cancellation import Cancellation
-from .conversation import CHARS_PER_TOKEN, ContextStats, Conversation, ToolCall
+from .conversation import ContextStats, Conversation, ToolCall
 from .errors import ManhattanError, TransportError, TurnCancelled
 from .events import (
     AgentError,
@@ -32,16 +32,8 @@ from .events import (
 from .events import TurnCancelled as TurnCancelledEvent
 from .events import TurnFinished, TurnStarted
 from .model import ChatTransport, ServerInfo, ToolCallAssembler
-from .prompts import FINAL_ROUND_INSTRUCTION, SYSTEM_PROMPT
+from .prompts import FINAL_ROUND_INSTRUCTION, build_system_prompt
 from .tools import ToolDispatcher, unauthorized_tool_result
-
-
-#: Room kept for the JSON framing, the tool-call message and estimate error.
-TOOL_RESULT_HEADROOM_TOKENS = 512
-
-#: How GLM opens a tool call. Without tools in the request, llama-server
-#: does not parse it and it would arrive as answer text.
-TOOL_CALL_MARKER = "<tool_call>"
 
 
 
@@ -50,11 +42,13 @@ TOOL_CALL_MARKER = "<tool_call>"
 class ToolCallTextGuard:
     """Withholds tool-call markup the model writes as plain text.
 
+    Without tools in the request, llama-server does not parse the marker
+    (``<tool_call>`` for GLM and Qwen) and it would arrive as answer text.
     Text streams out except a tail that could still start the marker; from the
     marker on, everything is dropped.
     """
 
-    def __init__(self, marker: str = TOOL_CALL_MARKER) -> None:
+    def __init__(self, marker: str) -> None:
         self.marker = marker
         self.tripped = False
         self._held = ""
@@ -102,14 +96,17 @@ class RoundResult:
 
 
 class Agent:
-    def __init__(self, config: Config, transport: ChatTransport, tools: ToolDispatcher, *, system_prompt: str = SYSTEM_PROMPT, conversation: Conversation | None = None) -> None:
+    def __init__(self, config: Config, transport: ChatTransport, tools: ToolDispatcher, *, conversation: Conversation | None = None) -> None:
         self.config = config
         self.transport = transport
         self.tools = tools
-        self.system_prompt = system_prompt
-        self.conversation = conversation or Conversation(system_prompt)
+        self.conversation = conversation or Conversation(build_system_prompt(tools.names))
         self.cancellation = Cancellation()
         self.turns = 0
+        #: The window llama-server reports; model.context_tokens stands in until it does.
+        self.server_context: int | None = None
+        # Where the running turn's messages begin; earlier ones may be trimmed for room.
+        self._turn_start = 0
 
         # Kept outside the round so an interrupted generation can be recorded.
         self._partial: list[str] = []
@@ -117,11 +114,8 @@ class Agent:
     # -- session control -------------------------------------------------
 
     def clear(self) -> None:
-        self.conversation.clear()
-        self.turns = 0
-
-    def reset(self) -> None:
-        self.conversation.reset(self.system_prompt)
+        # Rebuilt each time: /reset may have changed which tools are offered.
+        self.conversation.clear(build_system_prompt(self.tools.names))
         self.turns = 0
 
     def cancel(self) -> None:
@@ -135,17 +129,39 @@ class Agent:
         """
         stats = self.context_stats()
 
-        used = stats.last_prompt_tokens if stats.last_prompt_tokens is not None else stats.estimated_tokens
+        # Room for the JSON framing, the tool-call message and estimate error.
+        remaining_tokens = stats.usable - stats.used_tokens - 512
 
-        remaining_tokens = stats.usable - used - TOOL_RESULT_HEADROOM_TOKENS
+        return max(0, int(remaining_tokens * self.config.model.chars_per_token))
 
-        return max(0, int(remaining_tokens * CHARS_PER_TOKEN))
+    def _make_room(self) -> int:
+        """Past agent.context_warn_ratio, trim earlier turns' tool results, oldest first.
+
+        Documents are the bulk of the window and can be read again; the questions
+        and answers stay, and so do this turn's results, which the model is using.
+        """
+        trimmed = 0
+
+        while self.context_stats().ratio >= self.config.agent.context_warn_ratio and self.conversation.elide_oldest_tool_result(before=self._turn_start):
+            trimmed += 1
+
+        return trimmed
 
     def context_stats(self) -> ContextStats:
-        return self.conversation.stats(limit=self.config.model.context_tokens, reserved_output=self.config.model.max_output_tokens)
+        model = self.config.model
+        window = self.server_context or model.context_tokens
+        # At most half the window, so a large output budget tuned for one model
+        # cannot leave no room for input on a smaller one.
+        return self.conversation.stats(limit=window, chars_per_token=model.chars_per_token, reserved_output=min(model.max_output_tokens, window // 2))
 
     def server_info(self) -> ServerInfo:
-        return self.transport.server_info()
+        """Probe llama-server, remembering the context window it reports."""
+        info = self.transport.server_info()
+
+        if info.context_tokens:
+            self.server_context = info.context_tokens
+
+        return info
 
     # -- the turn --------------------------------------------------------
 
@@ -168,7 +184,7 @@ class Agent:
         if workspace is not None:
             workspace.begin_turn()
 
-        checkpoint = self.conversation.checkpoint()
+        checkpoint = self._turn_start = self.conversation.checkpoint()
         started = perf_counter()
         settled = False
 
@@ -176,6 +192,9 @@ class Agent:
         yield TurnStarted(prompt=prompt)
 
         try:
+            # Every turn: the window decides how much room tool results get, and a
+            # restart with another profile may have changed it. Milliseconds on loopback.
+            self.server_info()
             yield from self._drive(started)
             settled = True
         except TurnCancelled:
@@ -226,10 +245,7 @@ class Agent:
             completion_tokens = result.completion_tokens or completion_tokens
 
             if result.prompt_tokens:
-                self.conversation.last_prompt_tokens = result.prompt_tokens
-
-            if result.completion_tokens:
-                self.conversation.last_completion_tokens = result.completion_tokens
+                self.conversation.record_prompt_tokens(result.prompt_tokens)
 
             if not result.tool_calls:
                 self.conversation.add_assistant(result.text)
@@ -271,15 +287,22 @@ class Agent:
         prompt_tokens: int | None = None
         completion_tokens: int | None = None
 
+        trimmed = self._make_room()
+
+        if trimmed:
+            yield AgentNotice(f"Trimmed {trimmed} older tool result{'' if trimmed == 1 else 's'} to free context; /history keeps the full text.")
+
         messages = self.conversation.wire()
         # Tools exist but this round runs without them.
         tools_withheld = bool(specs) and not allow_tools
-        guard = ToolCallTextGuard() if tools_withheld else None
+        guard = ToolCallTextGuard(self.config.model.tool_call_marker) if tools_withheld else None
 
         if tools_withheld:
             messages.append({"role": "system", "content": FINAL_ROUND_INSTRUCTION})
 
-        stream = self.transport.stream_chat(messages, specs if allow_tools else None, cancellation=self.cancellation, allow_tools=allow_tools)
+        # The same output budget the context accounting reserves.
+        max_tokens = self.context_stats().reserved_output
+        stream = self.transport.stream_chat(messages, specs if allow_tools else None, cancellation=self.cancellation, allow_tools=allow_tools, max_tokens=max_tokens)
 
         for delta in stream:
             self.cancellation.raise_if_cancelled()

@@ -7,18 +7,19 @@ call and result, and uniform failures the model can recover from.
 
 from __future__ import annotations
 
-from json import dumps, JSONDecodeError, loads
+from json import dumps
 from time import perf_counter
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Protocol
 
-from knowledge.gateway import GatewayError, KnowledgeBase
+from knowledge.gateway import KnowledgeBase
+from knowledge.gateway.config import MIN_TOOL_READ_CHARS
 from knowledge.tools import KNOWLEDGE_TOOLS, KnowledgeToolDispatcher
 from workspace import WORKSPACE_TOOLS, Workspace, WorkspaceToolDispatcher
 
 from ..config import AgentConfig
-from ..security import AUTHORIZED_TOOLS, SecurityViolation, require_authorized_tool
+from ..security import AUTHORIZED_TOOLS, WORKSPACE_TOOL_NAMES, SecurityViolation, require_authorized_tool
 from .conversation import ToolCall
 
 
@@ -42,7 +43,6 @@ class ToolOutcome:
     duration_ms: float
     error: str | None = None
     detail: str | None = None
-    payload: dict[str, Any] = field(default_factory=dict)
 
     @property
     def result_chars(self) -> int:
@@ -53,20 +53,13 @@ class ToolOutcome:
 
 
 class ToolDispatcher(Protocol):
+    @property
+    def names(self) -> tuple[str, ...]: ...
     def specs(self) -> list[dict[str, Any]]: ...
     def describe_call(self, name: str, arguments: dict[str, Any]) -> ToolPresentation: ...
     def invoke(self, call: ToolCall, arguments: dict[str, Any], budget_chars: int | None = None) -> ToolOutcome: ...
 
 
-
-
-
-#: Smallest bounded read; the tool schema declares the same minimum.
-MIN_READ_CHARS = 1_000
-
-TOO_LARGE_RESULT = dumps(
-    {"error": "Result too large to include.", "hint": "Narrow the request: a smaller max_chars, a more specific query, or a single subdirectory."}
-)
 
 
 
@@ -149,20 +142,13 @@ class ToolRegistry:
     # -- schema ---------------------------------------------------------
 
     def _build_specs(self) -> list[dict[str, Any]]:
-        specs: list[dict[str, Any]] = []
-        offered = list(KNOWLEDGE_TOOLS)
-
-        if self.workspace is not None:
-            offered += WORKSPACE_TOOLS
+        offered = [*KNOWLEDGE_TOOLS, *(WORKSPACE_TOOLS if self.workspace is not None else ())]
 
         for spec in offered:
-            function = spec.get("function", {})
-            name = function.get("name", "")
+            require_authorized_tool(spec.get("function", {}).get("name", ""))
 
-            require_authorized_tool(name)
-            specs.append(loads(dumps(spec)))
-
-        return specs
+        # A private copy: nothing that mutates the module-level schemas reaches the boundary.
+        return deepcopy(offered)
 
     def specs(self) -> list[dict[str, Any]]:
         """A copy, so no caller can rewrite the boundary's own tool list."""
@@ -173,49 +159,37 @@ class ToolRegistry:
         return tuple(spec["function"]["name"] for spec in self._specs)
 
     def describe_tool(self, name: str) -> str:
-        for spec in self._specs:
-            function = spec.get("function", {})
-            if function.get("name") == name:
-                description = function.get("description", "")
-                return str(description)
-
-        return ""
+        return next((str(spec["function"].get("description", "")) for spec in self._specs if spec["function"]["name"] == name), "")
 
     # -- presentation ---------------------------------------------------
 
     def describe_call(self, name: str, arguments: dict[str, Any]) -> ToolPresentation:
         if name == "knowledge_search":
-            details: list[str] = []
+            details: tuple[str, ...] = ()
             query = arguments.get("query")
 
             if isinstance(query, str) and query.strip():
-                details.append(_shorten(query, 88))
+                details += (_shorten(query, 88),)
 
             category = arguments.get("category")
 
             if isinstance(category, str) and category.strip():
-                details.append(f"category: {category.strip()}")
+                details += (f"category: {category.strip()}",)
 
             limit = arguments.get("limit")
 
             if isinstance(limit, int):
-                details.append(f"limit: {limit}")
+                details += (f"limit: {limit}",)
 
-            return ToolPresentation("knowledge_search", tuple(details))
+            return ToolPresentation("knowledge_search", details)
 
-        if name == "knowledge_read":
-            source = str(arguments.get("source", "") or "?")
-            path = str(arguments.get("path", "") or "?")
-            return ToolPresentation("knowledge_read", (_shorten_path(source, path),))
-
-        if name in {"workspace_read", "workspace_write"}:
-            project = str(arguments.get("project", "") or "?")
-            path = str(arguments.get("path", "") or "?")
-            return ToolPresentation(name, (_shorten_path(project, path),))
+        if name in {"knowledge_read", "workspace_read", "workspace_write"}:
+            root = arguments.get("source" if name == "knowledge_read" else "project")
+            return ToolPresentation(name, (_shorten_path(str(root or "?"), str(arguments.get("path") or "?")),))
 
         if name == "workspace_list":
             project = arguments.get("project")
-            details = (str(project),) if project else ("all projects",)
+            details: tuple[str, ...] = (str(project),) if project else ("all projects",)
             return ToolPresentation("workspace_list", details)
 
         return ToolPresentation(name, ())
@@ -297,7 +271,7 @@ class ToolRegistry:
             if budget_chars is not None:
                 requested = min(requested, budget_chars)
 
-            normalized["max_chars"] = max(MIN_READ_CHARS, requested)
+            normalized["max_chars"] = max(MIN_TOOL_READ_CHARS, requested)
 
         return normalized
 
@@ -316,57 +290,49 @@ class ToolRegistry:
         try:
             name = require_authorized_tool(call.name)
         except SecurityViolation as exc:
-            return self._failure(str(exc), elapsed(), kind="refused")
+            return self._failure(str(exc), elapsed())
 
         normalized = self.normalize_arguments(name, arguments, budget_chars)
-        backend = self._workspace_dispatcher if name.startswith("workspace_") else self.dispatcher
+        backend = self._workspace_dispatcher if name in WORKSPACE_TOOL_NAMES else self.dispatcher
 
         if backend is None:
-            return self._failure(f"{name} is not enabled in this session.", elapsed(), kind="refused")
+            return self._failure(f"{name} is not enabled in this session.", elapsed())
 
         result_limit = self.config.tool_result_max_chars
 
         if budget_chars is not None:
-            result_limit = max(MIN_READ_CHARS, min(result_limit, budget_chars))
+            result_limit = max(MIN_TOOL_READ_CHARS, min(result_limit, budget_chars))
 
+        # The dispatchers turn ordinary failures into {"error": ...}; only a bug reaches the handler.
         try:
-            raw = backend.call(name, normalized)
-        except GatewayError as exc:
-            return self._failure("The knowledge base is unavailable.", elapsed(), detail=str(exc))
-        except (ValueError, TypeError) as exc:
-            return self._failure("The tool call was rejected.", elapsed(), detail=str(exc))
+            payload = backend.call(name, normalized)
         except Exception as exc:  # noqa: BLE001
             return self._failure("The tool failed unexpectedly.", elapsed(), detail=f"{type(exc).__name__}: {exc}")
-
-        if not isinstance(raw, str):
-            return self._failure("The tool returned an unexpected result.", elapsed(), detail=repr(raw)[:400])
-
-        try:
-            payload = loads(raw)
-        except JSONDecodeError as exc:
-            return self._failure("The tool returned malformed data.", elapsed(), detail=str(exc))
 
         if not isinstance(payload, dict):
             return self._failure("The tool returned an unexpected payload.", elapsed(), detail=repr(payload)[:400])
 
-        # The dispatcher reports gateway problems in-band.
+        try:
+            content = dumps(payload, ensure_ascii=False)
+        except (TypeError, ValueError) as exc:
+            return self._failure("The tool returned a result that cannot be sent to the model.", elapsed(), detail=str(exc))
+
         error = payload.get("error")
 
         if isinstance(error, str) and error:
-            return self._failure(error, elapsed(), raw=raw)
-
-        content = raw
+            return self._failure(error, elapsed(), raw=content)
 
         if len(content) > result_limit:
             truncated = self._truncate_payload(payload, result_limit)
 
             # A payload with no free-text field (a long listing) cannot be trimmed.
             if truncated is None:
-                return self._failure("The result was too large to hand to the model.", elapsed(), raw=TOO_LARGE_RESULT)
+                hint = "Narrow the request: a smaller max_chars, a more specific query, or a single subdirectory."
+                return self._failure("The result was too large to hand to the model.", elapsed(), raw=dumps({"error": "Result too large to include.", "hint": hint}))
 
             content = truncated
 
-        return ToolOutcome(ok=True, content=content, presentation=self._describe_result(name, payload), duration_ms=elapsed(), payload=payload)
+        return ToolOutcome(ok=True, content=content, presentation=self._describe_result(name, payload), duration_ms=elapsed())
 
     def _truncate_payload(self, payload: dict[str, Any], limit: int) -> str | None:
         """Trim the free-text field to fit ``limit``, keeping valid JSON; ``None`` if impossible."""
@@ -403,18 +369,9 @@ class ToolRegistry:
         return None
 
     @staticmethod
-    def _failure(message: str, duration_ms: float, *, detail: str | None = None, raw: str | None = None, kind: str = "error") -> ToolOutcome:
+    def _failure(message: str, duration_ms: float, *, detail: str | None = None, raw: str | None = None) -> ToolOutcome:
         content = raw or dumps({"error": message}, ensure_ascii=False)
-
-        return ToolOutcome(
-            ok=False,
-            content=content,
-            presentation=ToolPresentation(message, ()),
-            duration_ms=duration_ms,
-            error=message,
-            detail=detail,
-            payload={"error": message, "kind": kind},
-        )
+        return ToolOutcome(ok=False, content=content, presentation=ToolPresentation(message, ()), duration_ms=duration_ms, error=message, detail=detail)
 
 
 

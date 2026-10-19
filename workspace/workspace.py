@@ -126,10 +126,8 @@ class Workspace:
         found = []
 
         for entry in sorted(self.root.iterdir()):
-            if not entry.is_dir() or entry.is_symlink():
-                continue
-
-            if entry.name.startswith(".") or entry.name in FORBIDDEN_DIRS:
+            # _validate_project refuses dot names, which covers .git and friends.
+            if not entry.is_dir() or entry.is_symlink() or entry.name in FORBIDDEN_DIRS:
                 continue
 
             try:

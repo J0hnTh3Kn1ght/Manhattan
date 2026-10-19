@@ -1,4 +1,4 @@
-"""Safe path resolution shared by every filesystem boundary.
+"""Safe path resolution shared by every filesystem boundary, and the state directory they write under.
 
 Symlinks are refused outright, so an extension check made on the requested
 name always applies to the file that is actually opened.
@@ -6,9 +6,13 @@ name always applies to the file that is actually opened.
 
 from __future__ import annotations
 
+from os import environ
+from re import ASCII, fullmatch
 from pathlib import Path, PurePosixPath
 
-MAX_PATH_LENGTH = 2048
+#: Input history, transcripts, workspace backups and the knowledge index.
+#: MANHATTAN_STATE_DIR moves all of them at once.
+STATE_DIR = Path(environ.get("MANHATTAN_STATE_DIR", "").strip() or Path.home() / ".local" / "state" / "manhattan").expanduser()
 
 
 
@@ -18,12 +22,6 @@ class UnsafePath(ValueError):
     """Raised when a path cannot be resolved safely inside its root."""
 
 
-
-
-
-_NAME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-")
-
-MAX_NAME_LENGTH = 128
 
 
 
@@ -42,14 +40,14 @@ def validate_segment_name(value: str, *, label: str = "name", strip: bool = True
     if not value:
         raise ValueError(f"{label} cannot be empty.")
 
-    if len(value) > MAX_NAME_LENGTH:
-        raise ValueError(f"{label} exceeds the maximum length of {MAX_NAME_LENGTH} characters.")
+    if len(value) > 128:
+        raise ValueError(f"{label} exceeds the maximum length of 128 characters.")
 
     # "." resolves to the containing root and would read across every source.
     if value in {".", ".."}:
         raise ValueError(f"Invalid {label}.")
 
-    if not set(value) <= _NAME_CHARS:
+    if not fullmatch(r"[\w.-]+", value, ASCII):
         raise ValueError(f"Invalid {label}.")
 
     if not allow_leading_dot and value.startswith("."):
@@ -64,8 +62,8 @@ def validate_relative_path(path: str) -> PurePosixPath:
     if not isinstance(path, str):
         raise ValueError("path must be a string.")
 
-    if len(path) > MAX_PATH_LENGTH:
-        raise ValueError(f"path exceeds the maximum length of {MAX_PATH_LENGTH} characters.")
+    if len(path) > 2048:
+        raise ValueError("path exceeds the maximum length of 2048 characters.")
 
     # Shown in the write-approval prompt: control, format and separator
     # characters could forge lines or disguise the filename there.

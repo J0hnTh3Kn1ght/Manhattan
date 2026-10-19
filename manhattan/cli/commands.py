@@ -5,14 +5,15 @@ from __future__ import annotations
 from difflib import get_close_matches
 from functools import cache
 from shlex import split
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from typing import TYPE_CHECKING, Callable, Iterator, Sequence
 
 from knowledge.gateway import GatewayError
 
 from ..agent.conversation import Message
-from ..config import SETTINGS, SETTINGS_BY_KEY, USER_CONFIG_FILE, Config, ConfigError, apply_setting, dump_toml, get_setting, load_config
+from ..config import FROZEN_KEYS, SETTINGS, SETTINGS_BY_KEY, USER_CONFIG_FILE, Config, ConfigError, apply_setting, config_sections, dump_toml, get_setting, load_config, load_files
 from ..security import FORBIDDEN_TOOLS
+from .hardware import detail_rows
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from .app import ManhattanApp
@@ -52,10 +53,9 @@ class CommandResult:
 
 
 CONTINUE = CommandResult()
-EXIT = CommandResult(exit=True)
 
 Handler = Callable[[CommandContext], CommandResult | None]
-ArgCompleter = Callable[["CommandContext | None", list[str]], Sequence[str]]
+ArgCompleter = Callable[[list[str]], Sequence[str]]
 
 
 
@@ -75,10 +75,7 @@ class Command:
         return (self.name, *self.aliases)
 
     def complete(self, argv: list[str]) -> Sequence[str]:
-        if self.completer is None:
-            return ()
-
-        return self.completer(None, argv)
+        return self.completer(argv) if self.completer is not None else ()
 
 
 
@@ -116,13 +113,6 @@ class CommandRegistry:
 
     def __len__(self) -> int:
         return len(self._commands)
-
-    @property
-    def names(self) -> tuple[str, ...]:
-        return tuple(sorted(self._by_name))
-
-    def get(self, name: str) -> Command | None:
-        return self._by_name.get(name)
 
     def resolve(self, name: str) -> Command:
         command = self._by_name.get(name)
@@ -258,20 +248,17 @@ def _handle_clear(context: CommandContext) -> CommandResult:
 
 
 def _reload_config(live: Config, fresh: Config) -> None:
-    """Copy reloaded values into the live config.
+    """Copy reloaded values into the live config, except the frozen keys.
 
     Sub-objects are mutated because the transport and renderer hold references
-    to them. The endpoint and model name are fixed for the process lifetime.
+    to them.
     """
-    for name in ("display_name", "context_tokens", "max_output_tokens", "temperature", "top_p", "request_timeout", "connect_timeout"):
-        setattr(live.model, name, getattr(fresh.model, name))
+    for name, source in config_sections(fresh).items():
+        target = getattr(live, name)
 
-    for section in ("agent", "ui", "history"):
-        source = getattr(fresh, section)
-        target = getattr(live, section)
-
-        for key, value in vars(source).items():
-            setattr(target, key, value)
+        for item in fields(source):
+            if f"{name}.{item.name}" not in FROZEN_KEYS:
+                setattr(target, item.name, getattr(source, item.name))
 
     live.debug = fresh.debug
     live.source_files = fresh.source_files
@@ -301,8 +288,12 @@ def _handle_reset(context: CommandContext) -> CommandResult:
 
         # agent.workspace_enabled decides which tools exist at all.
         context.app.rebuild_tools()
+        context.app.reload_styles()
+        context.app.on_config_changed()
+        # Reloaded from disk, so nothing set this session remains to be saved.
+        context.app.session_settings.clear()
 
-    context.agent.reset()
+    context.agent.clear()
 
     if ui.interactive:
         ui.console.clear()
@@ -368,7 +359,7 @@ def _handle_history(context: CommandContext) -> CommandResult:
             return CONTINUE
 
         message = messages[index - 1]
-        ui.print_section(f"Message {index} · {message.role}", [("tokens", str(message.estimated_tokens))])
+        ui.print_section(f"Message {index} · {message.role}", [("tokens", str(message.estimated_tokens(context.config.model.chars_per_token)))])
         ui.blank()
 
         if message.role == "assistant" and message.content:
@@ -395,6 +386,8 @@ def _handle_history(context: CommandContext) -> CommandResult:
 def _handle_model(context: CommandContext) -> CommandResult:
     config = context.config
     info = context.agent.server_info()
+    window = context.agent.context_stats().limit
+    source = "reported by llama-server" if context.agent.server_context else "model.context_tokens; the server reports none"
 
     rows = [
         ("configured", config.model.display_name),
@@ -403,23 +396,15 @@ def _handle_model(context: CommandContext) -> CommandResult:
         ("temperature", f"{config.model.temperature:g}"),
         ("top_p", f"{config.model.top_p:g}"),
         ("max output", f"{config.model.max_output_tokens} tokens"),
-        ("context", f"{config.model.context_tokens} tokens"),
+        ("context", f"{window} tokens ({source})"),
     ]
 
     if info.reachable:
         rows.append(("loaded", info.model or "unknown"))
-
-        if info.context_tokens:
-            rows.append(("server context", f"{info.context_tokens} tokens"))
     else:
         rows.append(("backend", f"unreachable ({info.error})"))
 
     context.ui.print_section("Model", rows)
-
-    if info.reachable and info.context_tokens:
-        if info.context_tokens != config.model.context_tokens:
-            context.ui.dim(f"  Configured context differs from the server; `/config set model.context_tokens {info.context_tokens}` keeps accounting accurate.")
-
     return CONTINUE
 
 
@@ -428,7 +413,7 @@ def _handle_context(context: CommandContext) -> CommandResult:
     stats = context.agent.context_stats()
     config = context.config
 
-    measured = f"{stats.last_prompt_tokens} tokens (server)" if stats.last_prompt_tokens is not None else f"~{stats.estimated_tokens} tokens (estimated)"
+    measured = f"{stats.used_tokens} tokens (server)" if stats.last_prompt_tokens is not None else f"~{stats.estimated_tokens} tokens (estimated)"
 
     rows = [
         ("used", f"{measured}  ·  {stats.percent}% of usable window"),
@@ -446,7 +431,7 @@ def _handle_context(context: CommandContext) -> CommandResult:
     context.ui.print_section("Context", rows)
 
     if stats.ratio >= config.agent.context_warn_ratio:
-        context.ui.notice("  Context is nearly full. /clear starts a fresh conversation.")
+        context.ui.notice("  Context is nearly full: older tool results are trimmed as needed, and /clear starts a fresh conversation.")
 
     return CONTINUE
 
@@ -504,8 +489,7 @@ def _handle_knowledge(context: CommandContext) -> CommandResult:
             ui.error(f"Search failed: {exc}")
             return CONTINUE
         except Exception as exc:  # noqa: BLE001
-            ui.error("Search failed unexpectedly.", f"{type(exc).__name__}: {exc}")
-            ui.dim(f"  {exc}")
+            ui.error(f"Search failed unexpectedly: {exc}", type(exc).__name__)
             return CONTINUE
 
         if not results:
@@ -539,8 +523,7 @@ def _handle_knowledge(context: CommandContext) -> CommandResult:
             ui.error(f"Unable to read the document: {exc}")
             return CONTINUE
         except Exception as exc:  # noqa: BLE001
-            ui.error("Unable to read the document.", f"{type(exc).__name__}: {exc}")
-            ui.dim(f"  {exc}")
+            ui.error(f"Unable to read the document: {exc}", type(exc).__name__)
             return CONTINUE
 
         ui.print_section(
@@ -588,6 +571,7 @@ def _handle_config(context: CommandContext) -> CommandResult:
             ui.error(str(exc))
             return CONTINUE
 
+        context.app.session_settings[key] = value
         ui.dim(f"{key} = {applied}")
         context.app.on_config_changed()
         return CONTINUE
@@ -595,9 +579,24 @@ def _handle_config(context: CommandContext) -> CommandResult:
     if action == "save":
         target = USER_CONFIG_FILE
 
+        # What the files say plus this session's /config set changes, against the
+        # files beneath the user file. Command-line flags and MANHATTAN_* variables
+        # last for one session and stay out.
+        try:
+            saved = load_files(config.source_files)
+
+            for key, raw in context.app.session_settings.items():
+                apply_setting(saved, key, raw)
+
+            beneath = [path for path in config.source_files if path.resolve() != target.resolve()]
+            text = dump_toml(saved, baseline=load_files(beneath))
+        except ConfigError as exc:
+            ui.error(f"Nothing was saved: {exc}")
+            return CONTINUE
+
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(dump_toml(config), encoding="utf-8")
+            target.write_text(text, encoding="utf-8")
         except OSError as exc:
             ui.error("Unable to write the configuration file.", str(exc))
             return CONTINUE
@@ -612,6 +611,7 @@ def _handle_config(context: CommandContext) -> CommandResult:
 
         try:
             ui.info(f"{argv[1]} = {get_setting(config, argv[1])}")
+            ui.dim(f"  {SETTINGS_BY_KEY[argv[1]].description}")
         except ConfigError as exc:
             ui.error(str(exc))
 
@@ -624,6 +624,16 @@ def _handle_config(context: CommandContext) -> CommandResult:
 
 def _handle_status(context: CommandContext) -> CommandResult:
     context.app.show_status()
+    return CONTINUE
+
+
+
+def _handle_hardware(context: CommandContext) -> CommandResult:
+    context.ui.print_section("Hardware", detail_rows(context.app.hardware.snapshot()))
+
+    if not context.config.hardware_monitoring.enabled:
+        context.ui.dim("  The status bars are off; /config set hardware_monitoring.enabled true shows them.")
+
     return CONTINUE
 
 
@@ -641,6 +651,7 @@ def _handle_debug(context: CommandContext) -> CommandResult:
     else:
         config.debug = not config.debug
 
+    context.app.session_settings["debug"] = "true" if config.debug else "false"
     state = "on" if config.debug else "off"
     context.ui.dim(f"Debug mode {state}.")
 
@@ -652,7 +663,7 @@ def _handle_debug(context: CommandContext) -> CommandResult:
 
 
 def _handle_exit(context: CommandContext) -> CommandResult:
-    return EXIT
+    return CommandResult(exit=True)
 
 
 
@@ -662,7 +673,7 @@ def _handle_exit(context: CommandContext) -> CommandResult:
 
 
 
-def _complete_config(_: CommandContext | None, argv: list[str]) -> Sequence[str]:
+def _complete_config(argv: list[str]) -> Sequence[str]:
     if not argv:
         return ("set", "get", "save")
 
@@ -679,41 +690,15 @@ def _complete_config(_: CommandContext | None, argv: list[str]) -> Sequence[str]
 
 
 
-def _complete_knowledge(_: CommandContext | None, argv: list[str]) -> Sequence[str]:
-    if not argv:
-        return ("search", "read")
-
-    return ()
-
-
-
-def _complete_history(_: CommandContext | None, argv: list[str]) -> Sequence[str]:
-    if not argv:
-        return ("save",)
-
-    return ()
-
-
-
-def _complete_debug(_: CommandContext | None, argv: list[str]) -> Sequence[str]:
-    if not argv:
-        return ("on", "off")
-
-    return ()
+def _first_argument(*choices: str) -> ArgCompleter:
+    """A completer that offers ``choices`` for the first argument and nothing after it."""
+    return lambda argv: () if argv else choices
 
 
 
 @cache
 def _command_names() -> tuple[str, ...]:
     return tuple(command.name for command in build_registry())
-
-
-
-def _complete_help(_: CommandContext | None, argv: list[str]) -> Sequence[str]:
-    if not argv:
-        return _command_names()
-
-    return ()
 
 
 
@@ -738,13 +723,13 @@ def build_registry() -> CommandRegistry:
     registry = CommandRegistry()
 
     registry.register(
-        Command(name="help", summary="Show commands and key bindings.", handler=_handle_help, aliases=("?",), usage="/help [command]", completer=_complete_help)
+        Command(name="help", summary="Show commands and key bindings.", handler=_handle_help, aliases=("?",), usage="/help [command]", completer=lambda argv: () if argv else _command_names())
     )
     registry.register(Command(name="clear", summary="Clear the conversation, keeping settings.", handler=_handle_clear, aliases=("new",), usage="/clear"))
     registry.register(Command(name="reset", summary="Reset the session and reload configuration from disk.", handler=_handle_reset, usage="/reset"))
     registry.register(
         Command(
-            name="history", summary="Inspect the conversation in this session.", handler=_handle_history, usage="/history [n|save]", completer=_complete_history
+            name="history", summary="Inspect the conversation in this session.", handler=_handle_history, usage="/history [n|save]", completer=_first_argument("save")
         )
     )
     registry.register(Command(name="model", summary="Show model and sampling parameters.", handler=_handle_model, usage="/model"))
@@ -757,7 +742,7 @@ def build_registry() -> CommandRegistry:
             handler=_handle_knowledge,
             aliases=("kb",),
             usage="/knowledge search <query> | /knowledge read <source> <path>",
-            completer=_complete_knowledge,
+            completer=_first_argument("search", "read"),
         )
     )
     registry.register(
@@ -770,7 +755,8 @@ def build_registry() -> CommandRegistry:
         )
     )
     registry.register(Command(name="status", summary="Show backend, knowledge and session status.", handler=_handle_status, usage="/status"))
-    registry.register(Command(name="debug", summary="Toggle developer output.", handler=_handle_debug, usage="/debug [on|off]", completer=_complete_debug))
+    registry.register(Command(name="hardware", summary="Show GPU, VRAM, RAM and CPU readings.", handler=_handle_hardware, aliases=("hw",), usage="/hardware"))
+    registry.register(Command(name="debug", summary="Toggle developer output.", handler=_handle_debug, usage="/debug [on|off]", completer=_first_argument("on", "off")))
     registry.register(Command(name="exit", summary="Leave Manhattan.", handler=_handle_exit, aliases=("quit", "q"), usage="/exit"))
 
     return registry

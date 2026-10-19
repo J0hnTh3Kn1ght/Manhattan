@@ -44,11 +44,6 @@ class ContextOverflow(RequestRejected):
 
     kind = "context"
 
-    def __init__(self, message: str, detail: str | None = None, *, prompt_tokens: int | None = None, context_size: int | None = None) -> None:
-        super().__init__(message, detail)
-        self.prompt_tokens = prompt_tokens
-        self.context_size = context_size
-
 
 
 
@@ -57,11 +52,6 @@ class ProtocolError(ManhattanError):
     """llama-server returned a malformed or unexpected response."""
 
     kind = "protocol"
-
-class ToolError(ManhattanError):
-    """A tool call could not be executed."""
-
-    kind = "tool"
 
 
 

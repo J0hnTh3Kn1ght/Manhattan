@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from os import environ
 from pathlib import Path
+
+from pathguard import STATE_DIR
 
 #: Each immediate subdirectory is one project. The Manhattan source is
 #: outside it, so the agent cannot edit its own boundary.
@@ -97,4 +98,4 @@ MAX_LIST_ENTRIES = 400
 
 #: Outside the project, so a planted symlink cannot redirect the copy and
 #: backups do not show up in the project's git status.
-BACKUP_DIR = Path(environ.get("MANHATTAN_STATE_DIR", Path.home() / ".local" / "state" / "manhattan")).expanduser() / "workspace-backups"
+BACKUP_DIR = STATE_DIR / "workspace-backups"

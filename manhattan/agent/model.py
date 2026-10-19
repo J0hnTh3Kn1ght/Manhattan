@@ -7,7 +7,7 @@ no conversation state.
 from __future__ import annotations
 
 from json import dumps, JSONDecodeError, loads
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from http.client import HTTPException
 from typing import Any, Iterator, Protocol
 from urllib.error import HTTPError, URLError
@@ -18,11 +18,6 @@ from ..security import require_local_endpoint
 from .cancellation import Cancellation
 from .conversation import ToolCall
 from .errors import ContextOverflow, ManhattanError, ProtocolError, RequestRejected, TransportError, TurnCancelled
-
-
-#: Keys that define what a request is. extra_params may never set them:
-#: tool_choice would re-enable tools on the round run without them.
-STRUCTURAL_PAYLOAD_KEYS: frozenset[str] = frozenset({"messages", "model", "stream", "stream_options", "tool_choice", "tools", "parallel_tool_calls"})
 
 
 
@@ -40,7 +35,6 @@ class StreamDelta:
 @dataclass
 class ServerInfo:
     reachable: bool
-    endpoint: str
     model: str | None = None
     context_tokens: int | None = None
     error: str | None = None
@@ -52,7 +46,7 @@ class ServerInfo:
 class ChatTransport(Protocol):
     """What the agent loop depends on. Tests substitute a fake."""
 
-    def stream_chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None, *, cancellation: Cancellation | None = None, allow_tools: bool = True) -> Iterator[StreamDelta]: ...
+    def stream_chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None, *, cancellation: Cancellation | None = None, allow_tools: bool = True, max_tokens: int | None = None) -> Iterator[StreamDelta]: ...
     def server_info(self) -> ServerInfo: ...
 
 
@@ -78,7 +72,7 @@ class ToolCallAssembler:
             index = delta.get("index")
 
             if not isinstance(index, int):
-                index = len(self._order) if not self._order else self._order[-1]
+                index = self._order[-1] if self._order else 0
 
             slot = self._slots.get(index)
 
@@ -104,10 +98,6 @@ class ToolCallAssembler:
 
                 if isinstance(arguments, str):
                     slot["arguments"] += arguments
-
-    @property
-    def has_calls(self) -> bool:
-        return bool(self._slots)
 
     def build(self) -> tuple[ToolCall, ...]:
         calls: list[ToolCall] = []
@@ -196,8 +186,6 @@ def delta_from_chunk(chunk: dict[str, Any]) -> StreamDelta:
 @dataclass
 class LlamaServerClient:
     config: ModelConfig
-    #: Sampling parameters only (top_k, min_p, ...); structural keys are filtered.
-    extra_params: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         # Last point before a socket is opened.
@@ -205,22 +193,15 @@ class LlamaServerClient:
 
     # -- request building ----------------------------------------------
 
-    def build_payload(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None, *, allow_tools: bool, stream: bool = True) -> dict[str, Any]:
-        payload: dict[str, Any] = {}
-
-        # Sampling extras first, and never the structural keys.
-        payload.update({key: value for key, value in self.extra_params.items() if key not in STRUCTURAL_PAYLOAD_KEYS})
-
-        payload.update(
-            {
-                "model": self.config.name,
-                "messages": messages,
-                "temperature": self.config.temperature,
-                "top_p": self.config.top_p,
-                "max_tokens": self.config.max_output_tokens,
-                "stream": stream,
-            }
-        )
+    def build_payload(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None, *, allow_tools: bool, stream: bool = True, max_tokens: int | None = None) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "model": self.config.name,
+            "messages": messages,
+            "temperature": self.config.temperature,
+            "top_p": self.config.top_p,
+            "max_tokens": max_tokens or self.config.max_output_tokens,
+            "stream": stream,
+        }
 
         if stream:
             payload["stream_options"] = {"include_usage": True}
@@ -235,8 +216,8 @@ class LlamaServerClient:
 
     # -- streaming -----------------------------------------------------
 
-    def stream_chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None, *, cancellation: Cancellation | None = None, allow_tools: bool = True) -> Iterator[StreamDelta]:
-        payload = self.build_payload(messages, tools, allow_tools=allow_tools)
+    def stream_chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None, *, cancellation: Cancellation | None = None, allow_tools: bool = True, max_tokens: int | None = None) -> Iterator[StreamDelta]:
+        payload = self.build_payload(messages, tools, allow_tools=allow_tools, max_tokens=max_tokens)
         body = dumps(payload, ensure_ascii=False).encode("utf-8")
 
         request = Request(self.config.chat_url, data=body, method="POST", headers={"Content-Type": "application/json", "Accept": "text/event-stream"})
@@ -291,9 +272,7 @@ class LlamaServerClient:
             except UnicodeDecodeError as exc:
                 raise ProtocolError("llama-server sent a non-UTF-8 stream.", detail=str(exc)) from exc
 
-            if not line or line.startswith(":") or line.startswith("event:"):
-                continue
-
+            # Comments (":"), "event:" lines and keep-alive blanks carry no payload.
             if not line.startswith("data:"):
                 continue
 
@@ -318,34 +297,28 @@ class LlamaServerClient:
 
             with urlopen(request, timeout=self.config.connect_timeout) as response:
                 data = loads(response.read(1_000_000).decode("utf-8"))
-        except (HTTPError, URLError, TimeoutError, OSError) as exc:
-            reason = getattr(exc, "reason", exc)
-            return ServerInfo(reachable=False, endpoint=self.config.endpoint, error=str(reason))
-        except (UnicodeDecodeError, JSONDecodeError) as exc:
-            return ServerInfo(reachable=False, endpoint=self.config.endpoint, error=f"invalid /props response: {exc}")
+        # OSError covers URLError, HTTPError and timeouts; HTTPException a listener
+        # that is not llama-server, such as another service on the port.
+        except (OSError, HTTPException) as exc:
+            return ServerInfo(reachable=False, error=str(getattr(exc, "reason", exc)) or type(exc).__name__)
+        # Undecodable bytes and invalid JSON are both ValueErrors.
+        except ValueError as exc:
+            return ServerInfo(reachable=False, error=f"invalid /props response: {exc}")
 
         if not isinstance(data, dict):
-            return ServerInfo(reachable=True, endpoint=self.config.endpoint, error="unexpected /props response")
+            return ServerInfo(reachable=True, error="unexpected /props response")
 
         model = data.get("model_path") or data.get("model")
-
-        if isinstance(model, str):
-            model = model.rsplit("/", 1)[-1]
-            model = model[: -len(".gguf")] if model.endswith(".gguf") else model
-        else:
-            model = None
+        model = model.rsplit("/", 1)[-1].removesuffix(".gguf") if isinstance(model, str) else None
 
         context_tokens = data.get("n_ctx")
 
+        # Older builds report n_ctx only inside the default generation settings.
         if not isinstance(context_tokens, int):
             settings = data.get("default_generation_settings")
-            if isinstance(settings, dict):
-                candidate = settings.get("n_ctx")
-                context_tokens = candidate if isinstance(candidate, int) else None
-            else:
-                context_tokens = None
+            context_tokens = settings.get("n_ctx") if isinstance(settings, dict) else None
 
-        return ServerInfo(reachable=True, endpoint=self.config.endpoint, model=model, context_tokens=context_tokens)
+        return ServerInfo(reachable=True, model=model, context_tokens=context_tokens if isinstance(context_tokens, int) else None)
 
 
 
@@ -382,12 +355,7 @@ def _rejection_error(exc: HTTPError) -> ManhattanError:
         else:
             summary = "The conversation no longer fits in the model's context window."
 
-        return ContextOverflow(
-            summary,
-            detail=body,
-            prompt_tokens=prompt_tokens if isinstance(prompt_tokens, int) else None,
-            context_size=context_size if isinstance(context_size, int) else None,
-        )
+        return ContextOverflow(summary, detail=body)
 
     headline = f"llama-server rejected the request (HTTP {exc.code})." if not message else f"llama-server rejected the request: {message}"
 

@@ -9,9 +9,12 @@ from __future__ import annotations
 
 from os import environ as os_environ
 from tomllib import loads, TOMLDecodeError
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, is_dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
+
+from knowledge.gateway.config import DEFAULT_LIMIT, MAX_LIMIT, MAX_TOOL_READ_CHARS, MIN_TOOL_READ_CHARS
+from pathguard import STATE_DIR
 
 from .security import require_local_endpoint
 
@@ -19,7 +22,6 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 DEFAULT_CONFIG_FILE = PROJECT_ROOT / "config" / "agent.toml"
 USER_CONFIG_FILE = Path.home() / ".config" / "manhattan" / "agent.toml"
-STATE_DIR = Path.home() / ".local" / "state" / "manhattan"
 
 
 
@@ -36,7 +38,9 @@ class ConfigError(ValueError):
 class ModelConfig:
     endpoint: str = "http://127.0.0.1:8080"
     name: str = "local"
-    display_name: str = "GLM-4.7-Flash-Q4_K"
+    # Shown only while the server is offline; manhattan-setup writes the real name.
+    display_name: str = "local model"
+    # Stands in until llama-server reports its own window, and while it is unreachable.
     context_tokens: int = 8192
     max_output_tokens: int = 2048
     temperature: float = 0.2
@@ -44,6 +48,9 @@ class ModelConfig:
     # Generation can run for minutes on CPU inference.
     request_timeout: float = 600.0
     connect_timeout: float = 5.0
+    # Tokenizer-dependent: GLM-class models average 3.6-4.0 on mixed text.
+    chars_per_token: float = 3.8
+    tool_call_marker: str = "<tool_call>"
 
     @property
     def chat_url(self) -> str:
@@ -60,10 +67,11 @@ class ModelConfig:
 @dataclass
 class AgentConfig:
     max_tool_rounds: int = 4
-    # Budget ceilings for an 8192-token window; config/agent.toml sets the real
-    # values. The gateway enforces its own, security-relevant bounds.
+    # Safe for any model; config/agent.toml tunes them for the installed one.
+    # Each result is also capped by the room left in the window, and the
+    # gateway enforces its own, security-relevant bounds.
     tool_result_max_chars: int = 8_000
-    search_limit: int = 5
+    search_limit: int = DEFAULT_LIMIT
     read_chars: int = 6_000
     context_warn_ratio: float = 0.85
 
@@ -81,6 +89,29 @@ class UIConfig:
     context_meter: bool = True
     tool_details: bool = True
     stream_tail_lines: int = 8
+    diff_preview_lines: int = 40
+    theme: dict[str, str] = field(default_factory=dict)
+    prompt_style: dict[str, str] = field(default_factory=dict)
+
+
+
+
+
+@dataclass
+class HardwareConfig:
+    """GPU, VRAM, RAM and CPU bars under the prompt and the working indicator."""
+
+    enabled: bool = False
+    interval: float = 2.0
+    # Use a sensor's own critical limit when the driver publishes one; the
+    # levels below apply otherwise.
+    auto_levels: bool = True
+    gpu_warn: float = 85.0
+    gpu_hot: float = 95.0
+    cpu_warn: float = 80.0
+    cpu_hot: float = 90.0
+    usage_warn: int = 75
+    usage_hot: int = 90
 
 
 
@@ -92,8 +123,7 @@ class HistoryConfig:
 
     persist_input: bool = False
     persist_session: bool = False
-    max_input_entries: int = 1000
-    state_dir: Path = field(default_factory=lambda: STATE_DIR)
+    state_dir: Path = STATE_DIR
 
     @property
     def input_history_file(self) -> Path:
@@ -112,6 +142,7 @@ class Config:
     model: ModelConfig = field(default_factory=ModelConfig)
     agent: AgentConfig = field(default_factory=AgentConfig)
     ui: UIConfig = field(default_factory=UIConfig)
+    hardware_monitoring: HardwareConfig = field(default_factory=HardwareConfig)
     history: HistoryConfig = field(default_factory=HistoryConfig)
     debug: bool = False
     source_files: tuple[Path, ...] = ()
@@ -123,8 +154,7 @@ class Config:
 # ----------------------------------------------------------------------
 # Runtime-settable keys
 #
-# Only keys that are safe to change mid-session. The endpoint is absent: it is
-# validated at load time and fixed for the life of the process.
+# Only keys that are safe to change mid-session.
 # ----------------------------------------------------------------------
 
 
@@ -144,12 +174,14 @@ def _as_bool(raw: str) -> bool:
 
 
 
-def _bounded_int(low: int, high: int) -> Callable[[str], int]:
-    def parse(raw: str) -> int:
+def _bounded(kind: type[int] | type[float], low: float, high: float) -> Callable[[str], Any]:
+    """Parse ``kind`` and refuse values outside ``[low, high]``."""
+
+    def parse(raw: str) -> Any:
         try:
-            value = int(raw)
+            value = kind(raw)
         except ValueError as exc:
-            raise ConfigError(f"Expected an integer, got {raw!r}.") from exc
+            raise ConfigError(f"Expected {'an integer' if kind is int else 'a number'}, got {raw!r}.") from exc
 
         if not low <= value <= high:
             raise ConfigError(f"Value must be between {low} and {high}.")
@@ -160,19 +192,13 @@ def _bounded_int(low: int, high: int) -> Callable[[str], int]:
 
 
 
-def _bounded_float(low: float, high: float) -> Callable[[str], float]:
-    def parse(raw: str) -> float:
-        try:
-            value = float(raw)
-        except ValueError as exc:
-            raise ConfigError(f"Expected a number, got {raw!r}.") from exc
+def _text(raw: str) -> str:
+    value = raw.strip()
 
-        if not low <= value <= high:
-            raise ConfigError(f"Value must be between {low} and {high}.")
+    if not value:
+        raise ConfigError("Expected a non-empty string.")
 
-        return value
-
-    return parse
+    return value
 
 
 
@@ -180,37 +206,65 @@ def _bounded_float(low: float, high: float) -> Callable[[str], float]:
 
 @dataclass(frozen=True)
 class Setting:
+    """A runtime-settable key: ``section.attribute``, or a bare top-level name."""
+
     key: str
-    section: str | None
-    attribute: str
     parse: Callable[[str], Any]
     description: str
+
+    def target(self, config: Config) -> Any:
+        section = self.key.rpartition(".")[0]
+        return getattr(config, section) if section else config
+
+    @property
+    def attribute(self) -> str:
+        return self.key.rpartition(".")[2]
 
 
 
 
 
 SETTINGS: tuple[Setting, ...] = (
-    Setting("model.temperature", "model", "temperature", _bounded_float(0.0, 2.0), "Sampling temperature."),
-    Setting("model.top_p", "model", "top_p", _bounded_float(0.0, 1.0), "Nucleus sampling cutoff."),
-    Setting("model.max_output_tokens", "model", "max_output_tokens", _bounded_int(64, 32_768), "Maximum tokens generated per model call."),
-    Setting("model.context_tokens", "model", "context_tokens", _bounded_int(512, 1_048_576), "Context window used for accounting (must match llama-server)."),
-    Setting("agent.max_tool_rounds", "agent", "max_tool_rounds", _bounded_int(0, 12), "Maximum tool rounds per turn."),
-    Setting("agent.search_limit", "agent", "search_limit", _bounded_int(1, 8), "Default knowledge_search result limit."),
-    Setting("agent.read_chars", "agent", "read_chars", _bounded_int(1_000, 16_000), "Default knowledge_read size."),
-    Setting("ui.markdown", "ui", "markdown", _as_bool, "Render assistant Markdown."),
-    Setting("ui.color", "ui", "color", _as_bool, "Use colour in the terminal."),
-    Setting("ui.spinner", "ui", "spinner", _as_bool, "Show the working indicator."),
-    Setting("ui.context_meter", "ui", "context_meter", _as_bool, "Show context usage next to the prompt."),
-    Setting("ui.tool_details", "ui", "tool_details", _as_bool, "Show tool arguments and result summaries."),
-    Setting("history.persist_input", "history", "persist_input", _as_bool, "Persist prompt history to disk (local only)."),
-    Setting("history.persist_session", "history", "persist_session", _as_bool, "Persist conversation transcripts to disk (local only)."),
-    Setting("debug", None, "debug", _as_bool, "Developer/debug output."),
+    Setting("model.temperature", _bounded(float, 0.0, 2.0), "Sampling temperature."),
+    Setting("model.top_p", _bounded(float, 0.0, 1.0), "Nucleus sampling cutoff."),
+    Setting("model.max_output_tokens", _bounded(int, 64, 32_768), "Maximum tokens generated per model call."),
+    Setting("model.chars_per_token", _bounded(float, 1.0, 10.0), "Characters per token for context estimates (tokenizer-dependent)."),
+    Setting("model.tool_call_marker", _text, "Text that opens a tool call in this model's output."),
+    Setting("model.context_tokens", _bounded(int, 512, 1_048_576), "Context window assumed while llama-server does not report one."),
+    Setting("agent.max_tool_rounds", _bounded(int, 0, 12), "Maximum tool rounds per turn."),
+    Setting("agent.search_limit", _bounded(int, 1, MAX_LIMIT), "Default knowledge_search result limit."),
+    Setting("agent.read_chars", _bounded(int, MIN_TOOL_READ_CHARS, MAX_TOOL_READ_CHARS), "Default knowledge_read size."),
+    Setting("ui.markdown", _as_bool, "Render assistant Markdown."),
+    Setting("ui.color", _as_bool, "Use colour in the terminal."),
+    Setting("ui.spinner", _as_bool, "Show the working indicator."),
+    Setting("ui.context_meter", _as_bool, "Show context usage next to the prompt."),
+    Setting("ui.tool_details", _as_bool, "Show tool arguments and result summaries."),
+    Setting("ui.diff_preview_lines", _bounded(int, 5, 10_000), "Diff lines shown before a write approval."),
+    Setting("hardware_monitoring.enabled", _as_bool, "Show GPU, VRAM, RAM and CPU temperature bars."),
+    Setting("hardware_monitoring.interval", _bounded(float, 0.5, 30.0), "Seconds between hardware readings."),
+    Setting("hardware_monitoring.auto_levels", _as_bool, "Derive temperature levels from each sensor's critical limit."),
+    Setting("hardware_monitoring.gpu_warn", _bounded(float, 20.0, 150.0), "GPU temperature shown as a warning, in °C."),
+    Setting("hardware_monitoring.gpu_hot", _bounded(float, 20.0, 150.0), "GPU temperature shown as critical, in °C."),
+    Setting("hardware_monitoring.cpu_warn", _bounded(float, 20.0, 150.0), "CPU temperature shown as a warning, in °C."),
+    Setting("hardware_monitoring.cpu_hot", _bounded(float, 20.0, 150.0), "CPU temperature shown as critical, in °C."),
+    Setting("hardware_monitoring.usage_warn", _bounded(int, 1, 100), "Load, VRAM and RAM percent shown as a warning."),
+    Setting("hardware_monitoring.usage_hot", _bounded(int, 1, 100), "Load, VRAM and RAM percent shown as critical."),
+    Setting("history.persist_input", _as_bool, "Persist prompt history to disk (local only)."),
+    Setting("history.persist_session", _as_bool, "Persist conversation transcripts to disk (local only)."),
+    Setting("debug", _as_bool, "Developer/debug output."),
 )
 
 SETTINGS_BY_KEY: dict[str, Setting] = {setting.key: setting for setting in SETTINGS}
 
+#: Validated at load time and fixed for the life of the process: neither
+#: /config set nor /reset may change them.
 FROZEN_KEYS: frozenset[str] = frozenset({"model.endpoint", "model.name", "history.state_dir"})
+
+
+
+def config_sections(config: Config) -> dict[str, Any]:
+    """The TOML tables by name: every dataclass-valued field of :class:`Config`."""
+    return {item.name: getattr(config, item.name) for item in fields(config) if is_dataclass(getattr(config, item.name))}
 
 
 
@@ -220,8 +274,7 @@ def get_setting(config: Config, key: str) -> Any:
     if setting is None:
         raise ConfigError(f"Unknown setting: {key}")
 
-    target = config if setting.section is None else getattr(config, setting.section)
-    return getattr(target, setting.attribute)
+    return getattr(setting.target(config), setting.attribute)
 
 
 
@@ -236,8 +289,7 @@ def apply_setting(config: Config, key: str, raw_value: str) -> Any:
         raise ConfigError(f"Unknown setting: {key}")
 
     value = setting.parse(raw_value)
-    target = config if setting.section is None else getattr(config, setting.section)
-    setattr(target, setting.attribute, value)
+    setattr(setting.target(config), setting.attribute, value)
 
     return value
 
@@ -250,30 +302,27 @@ def apply_setting(config: Config, key: str, raw_value: str) -> Any:
 
 
 def _coerce(section: Any, key: str, value: Any) -> Any:
-    field_types = {f.name: f.type for f in fields(section)}
-    declared = field_types.get(key)
+    """Check a TOML value against the field's declared type (a string, under postponed annotations)."""
+    declared = {item.name: item.type for item in fields(section)}[key]
 
-    if declared in {"int", int}:
-        if isinstance(value, bool) or not isinstance(value, int):
-            raise ConfigError(f"{key} must be an integer.")
+    if declared == "dict[str, str]":
+        if not isinstance(value, dict) or not all(isinstance(item, str) for item in value.values()):
+            raise ConfigError(f"{key} must be a table of strings.")
+
+        return dict(value)
+
+    expected = {"int": (int, "an integer"), "float": ((int, float), "a number"), "bool": (bool, "a boolean"), "str": (str, "a string")}.get(declared)
+
+    if expected is None:
         return value
 
-    if declared in {"float", float}:
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            raise ConfigError(f"{key} must be a number.")
-        return float(value)
+    types, label = expected
 
-    if declared in {"bool", bool}:
-        if not isinstance(value, bool):
-            raise ConfigError(f"{key} must be a boolean.")
-        return value
+    # bool subclasses int: true must not pass for a number.
+    if not isinstance(value, types) or (isinstance(value, bool) and declared != "bool"):
+        raise ConfigError(f"{key} must be {label}.")
 
-    if declared in {"str", str}:
-        if not isinstance(value, str):
-            raise ConfigError(f"{key} must be a string.")
-        return value
-
-    return value
+    return float(value) if declared == "float" else value
 
 
 
@@ -281,6 +330,10 @@ def _apply_table(section: Any, table: dict[str, Any], prefix: str) -> None:
     known = {f.name for f in fields(section)}
 
     for key, value in table.items():
+        # Written by /config save in older versions; ignored so those files still load.
+        if f"{prefix}{key}" in {"history.max_input_entries"}:
+            continue
+
         if key not in known:
             raise ConfigError(f"Unknown configuration key: {prefix}{key}")
 
@@ -313,7 +366,7 @@ def _load_file(config: Config, path: Path) -> None:
     except (UnicodeDecodeError, TOMLDecodeError) as exc:
         raise ConfigError(f"Invalid TOML in {path}: {exc}") from exc
 
-    sections = {"model": config.model, "agent": config.agent, "ui": config.ui, "history": config.history}
+    sections = config_sections(config)
 
     for key, value in data.items():
         if key in sections:
@@ -337,6 +390,8 @@ _ENV_MAP: tuple[tuple[str, str], ...] = (
     ("MANHATTAN_MAX_TOOL_ROUNDS", "agent.max_tool_rounds"),
     ("MANHATTAN_DEBUG", "debug"),
     ("MANHATTAN_COLOR", "ui.color"),
+    # The same variable places the workspace backups and the knowledge index.
+    ("MANHATTAN_STATE_DIR", "history.state_dir"),
 )
 
 
@@ -356,14 +411,32 @@ def _apply_env(config: Config, environ: dict[str, str]) -> None:
             config.model.name = raw.strip()
             continue
 
+        if key == "history.state_dir":
+            # Empty means unset; Path("") would be the current directory.
+            if raw.strip():
+                config.history.state_dir = Path(raw).expanduser()
+
+            continue
+
         apply_setting(config, key, raw)
+
+
+
+def load_files(paths: Iterable[Path]) -> Config:
+    """What the given files produce on their own, before the environment is applied."""
+    config = Config()
+    config.source_files = tuple(paths)
+
+    for path in config.source_files:
+        _load_file(config, path)
+
+    return config
 
 
 
 def load_config(path: Path | None = None, *, environ: dict[str, str] | None = None) -> Config:
     """Build the effective configuration. ``path`` overrides file discovery."""
     environ = dict(os_environ if environ is None else environ)
-    config = Config()
 
     if path is not None:
         candidates = [path]
@@ -372,17 +445,9 @@ def load_config(path: Path | None = None, *, environ: dict[str, str] | None = No
     else:
         candidates = [DEFAULT_CONFIG_FILE, USER_CONFIG_FILE]
 
-    loaded: list[Path] = []
-
-    for candidate in candidates:
-        if candidate.is_file():
-            _load_file(config, candidate)
-            loaded.append(candidate)
-
+    config = load_files(candidate for candidate in candidates if candidate.is_file())
     _apply_env(config, environ)
-
     config.model.endpoint = require_local_endpoint(config.model.endpoint)
-    config.source_files = tuple(loaded)
 
     return config
 
@@ -403,46 +468,45 @@ def _toml_value(value: Any) -> str:
 
 
 
-def dump_toml(config: Config) -> str:
-    """Serialize the runtime-settable keys, and only those, back to TOML."""
+def dump_toml(config: Config, baseline: Config | None = None) -> str:
+    """Serialize the configuration to TOML; with ``baseline``, only what differs from it.
+
+    /config save passes the shipped config/agent.toml as the baseline, so the
+    user file holds the operator's own changes and never pins what
+    manhattan-setup writes there when the model changes.
+    """
     lines: list[str] = [
         "# Manhattan-AI agent configuration.",
         "# Written by /config save. Local-only settings; the model endpoint",
         "# must remain a loopback address.",
         "",
-        f"debug = {'true' if config.debug else 'false'}",
-        "",
     ]
 
-    sections: tuple[tuple[str, Any, tuple[str, ...]], ...] = (
-        (
-            "model",
-            config.model,
-            ("endpoint", "name", "display_name", "context_tokens", "max_output_tokens", "temperature", "top_p", "request_timeout", "connect_timeout"),
-        ),
-        ("agent", config.agent, ("max_tool_rounds", "tool_result_max_chars", "search_limit", "read_chars", "context_warn_ratio")),
-        ("ui", config.ui, ("markdown", "color", "spinner", "context_meter", "tool_details", "stream_tail_lines")),
-        (
-            "history",
-            config.history,
-            (
-                "persist_input",
-                "persist_session",
-                "max_input_entries",
-                # Fixed at runtime, but kept so a save does not move transcripts.
-                "state_dir",
-            ),
-        ),
-    )
+    def changed(section: str | None, key: str, value: Any) -> bool:
+        if baseline is None:
+            return True
 
-    for name, section, keys in sections:
-        lines.append(f"[{name}]")
+        target = getattr(baseline, section) if section else baseline
+        return getattr(target, key) != value
 
-        for key in keys:
-            value = getattr(section, key)
+    if changed(None, "debug", config.debug):
+        lines += [f"debug = {_toml_value(config.debug)}", ""]
 
-            lines.append(f"{key} = {_toml_value(value)}")
+    # workspace_enabled grants a capability, so a save never carries it; the
+    # style tables are written as sub-tables below. state_dir is fixed at
+    # runtime but kept, so a save does not move transcripts.
+    skipped = {"workspace_enabled", "theme", "prompt_style"}
 
-        lines.append("")
+    for name, section in config_sections(config).items():
+        values = [f"{item.name} = {_toml_value(getattr(section, item.name))}" for item in fields(section) if item.name not in skipped and changed(name, item.name, getattr(section, item.name))]
+
+        if values:
+            lines += [f"[{name}]", *values, ""]
+
+    for name in ("theme", "prompt_style"):
+        table = getattr(config.ui, name)
+
+        if table and changed("ui", name, table):
+            lines += [f"[ui.{name}]", *(f"{_toml_value(key)} = {_toml_value(value)}" for key, value in table.items()), ""]
 
     return "\n".join(lines)

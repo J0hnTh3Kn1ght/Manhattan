@@ -16,16 +16,13 @@ from prompt_toolkit.history import FileHistory, History, InMemoryHistory
 from ..agent.conversation import Conversation
 from ..config import HistoryConfig
 
-DIR_MODE = 0o700
-FILE_MODE = 0o600
-
 
 
 def _ensure_private_dir(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
 
     try:
-        path.chmod(DIR_MODE)
+        path.chmod(0o700)
     except OSError:
         pass
 
@@ -36,11 +33,11 @@ def _ensure_private_file(path: Path) -> None:
 
     if not path.exists():
         # Created with the right mode before prompt_toolkit writes a line.
-        descriptor = os_open(path, O_CREAT | O_WRONLY, FILE_MODE)
+        descriptor = os_open(path, O_CREAT | O_WRONLY, 0o600)
         close(descriptor)
 
     try:
-        path.chmod(FILE_MODE)
+        path.chmod(0o600)
     except OSError:
         pass
 
@@ -65,7 +62,6 @@ def create_input_history(config: HistoryConfig) -> History:
 class SessionRecord:
     path: Path
     messages: int
-    created: float
 
 
 
@@ -77,16 +73,12 @@ class SessionStore:
         self.session_id = strftime("%Y%m%d-%H%M%S")
 
     @property
-    def enabled(self) -> bool:
-        return self.config.persist_session
-
-    @property
     def path(self) -> Path:
         return self.config.session_dir / f"{self.session_id}.json"
 
     def save(self, conversation: Conversation) -> SessionRecord | None:
         """Write the conversation snapshot; ``None`` when disabled or empty."""
-        if not self.enabled:
+        if not self.config.persist_session:
             return None
 
         messages = conversation.visible_messages()
@@ -104,4 +96,4 @@ class SessionStore:
         _ensure_private_file(target)
         target.write_text(dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
-        return SessionRecord(path=target, messages=len(messages), created=payload["created"])
+        return SessionRecord(path=target, messages=len(messages))

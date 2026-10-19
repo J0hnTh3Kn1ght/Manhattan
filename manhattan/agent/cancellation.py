@@ -63,10 +63,9 @@ class Cancellation:
         registration cannot leave a socket open.
         """
         with self._lock:
-            if self._event.is_set():
-                fire = True
-            else:
-                fire = False
+            fire = self._event.is_set()
+
+            if not fire:
                 self._closers.append(closer)
 
         if fire:

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from json import dumps
 from typing import Any
 
 from .errors import WorkspaceError, WorkspaceRefused, WriteDenied
@@ -71,12 +70,12 @@ WORKSPACE_TOOLS: list[dict[str, Any]] = [
 
 
 class WorkspaceToolDispatcher:
-    """Answers in JSON and never raises for ordinary failures."""
+    """Answers with a payload, ``{"error": ...}`` for ordinary failures; never raises them."""
 
     def __init__(self, workspace: Workspace | None = None) -> None:
         self.workspace = workspace if workspace is not None else Workspace()
 
-    def call(self, name: str, arguments: dict[str, Any]) -> str:
+    def call(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         try:
             if name == "workspace_list":
                 return self._list(arguments)
@@ -87,54 +86,44 @@ class WorkspaceToolDispatcher:
             if name == "workspace_write":
                 return self._write(arguments)
 
-            return self._error(f"Unknown tool: {name}")
+            return {"error": f"Unknown tool: {name}"}
 
         except WriteDenied as exc:
             # Retrying the identical write would be declined again.
-            return self._error(f"Write declined ({str(exc).rstrip('.')}). Do not retry the same change; ask what they would prefer instead.")
+            return {"error": f"Write declined ({str(exc).rstrip('.')}). Do not retry the same change; ask what they would prefer instead."}
         except (WorkspaceError, WorkspaceRefused, ValueError, TypeError) as exc:
-            return self._error(str(exc))
+            return {"error": str(exc)}
 
     # -- handlers -------------------------------------------------------
 
-    def _list(self, arguments: dict[str, Any]) -> str:
+    def _list(self, arguments: dict[str, Any]) -> dict[str, Any]:
         project = arguments.get("project")
 
         if project in (None, ""):
-            return dumps({"projects": list(self.workspace.projects())}, ensure_ascii=False)
+            return {"projects": list(self.workspace.projects())}
 
-        return dumps({"project": project, "files": self.workspace.list_files(project)}, ensure_ascii=False)
+        return {"project": project, "files": self.workspace.list_files(project)}
 
-    def _read(self, arguments: dict[str, Any]) -> str:
+    def _read(self, arguments: dict[str, Any]) -> dict[str, Any]:
         project = arguments.get("project")
         path = arguments.get("path")
-
         content = self.workspace.read(project, path)
 
-        return dumps({"project": project, "path": path, "content": content, "content_chars": len(content)}, ensure_ascii=False)
+        return {"project": project, "path": path, "content": content, "content_chars": len(content)}
 
-    def _write(self, arguments: dict[str, Any]) -> str:
-        project = arguments.get("project")
-        path = arguments.get("path")
+    def _write(self, arguments: dict[str, Any]) -> dict[str, Any]:
         content = arguments.get("content")
 
         if not isinstance(content, str):
-            return self._error("content must be a string.")
+            return {"error": "content must be a string."}
 
-        result = self.workspace.write(project, path, content)
+        result = self.workspace.write(arguments.get("project"), arguments.get("path"), content)
 
-        return dumps(
-            {
-                "project": result.project,
-                "path": result.path,
-                "created": result.created,
-                "bytes_written": result.bytes_written,
-                "saved": True,
-                "previous_kept": result.backup is not None,
-            },
-            ensure_ascii=False,
-        )
-
-    @staticmethod
-    def _error(message: str) -> str:
-        return dumps({"error": message}, ensure_ascii=False)
+        return {
+            "project": result.project,
+            "path": result.path,
+            "created": result.created,
+            "bytes_written": result.bytes_written,
+            "saved": True,
+            "previous_kept": result.backup is not None,
+        }

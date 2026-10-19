@@ -29,10 +29,6 @@ class WriteRequest:
         return self.previous is None
 
     @property
-    def line_count(self) -> int:
-        return len(self.content.splitlines())
-
-    @property
     def byte_count(self) -> int:
         return len(self.content.encode("utf-8"))
 

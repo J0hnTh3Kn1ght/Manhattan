@@ -15,33 +15,20 @@ from .config import (
     ALLOWED_HOST,
     ALLOWED_PORT,
     DEFAULT_LIMIT,
+    DEFAULT_TOOL_READ_CHARS,
     DOCUMENT_EXTENSIONS,
     GRIMOIRE_BASE_URL,
     GRIMOIRE_SOURCES_DIR,
     HTTP_TIMEOUT,
     MAX_LIMIT,
-    MAX_LOCAL_DOCUMENT_BYTES,
+    MAX_TOOL_READ_CHARS,
     MAX_SNIPPET_CHARS,
     RENDERED_EXTENSIONS,
 )
 from pathguard import validate_relative_path, validate_segment_name
 
-from .paths import resolve_document
+from .paths import bounded_read, read_document, resolve_document
 from .errors import GrimoireUnavailable, InvalidDocument, InvalidResponse
-
-
-# ----------------------------------------------------------------------
-# Internal limits
-# ----------------------------------------------------------------------
-
-MAX_QUERY_LENGTH = 512
-MAX_CATEGORY_LENGTH = 128
-
-MAX_HTTP_RESPONSE_BYTES = 2_000_000
-
-# Tool reads are bounded separately from read(), which stays lossless.
-DEFAULT_TOOL_READ_CHARS = 12_000
-MAX_TOOL_READ_CHARS = 16_000
 
 
 
@@ -284,7 +271,7 @@ class KnowledgeGateway:
 
     @classmethod
     def _validate_query(cls, query: str) -> str:
-        return cls._validate_text(query, "query", max_length=MAX_QUERY_LENGTH)
+        return cls._validate_text(query, "query", max_length=512)
 
     @classmethod
     def _validate_source(cls, source: str) -> str:
@@ -295,7 +282,7 @@ class KnowledgeGateway:
         if category is None:
             return None
 
-        return cls._validate_text(category, "category", max_length=MAX_CATEGORY_LENGTH)
+        return cls._validate_text(category, "category", max_length=128)
 
     @staticmethod
     def _validate_document_path(path: str) -> str:
@@ -339,10 +326,11 @@ class KnowledgeGateway:
             url += "?" + urlencode(params)
 
         request = Request(url, method="GET", headers={"Accept": "application/json, text/html;q=0.9, */*;q=0.8"})
+        max_bytes = 2_000_000
 
         try:
             with urlopen(request, timeout=HTTP_TIMEOUT) as response:
-                data = response.read(MAX_HTTP_RESPONSE_BYTES + 1)
+                data = response.read(max_bytes + 1)
 
         except HTTPError as exc:
             raise GrimoireUnavailable(f"Grimoire HTTP error {exc.code}: {exc.reason}") from exc
@@ -357,7 +345,7 @@ class KnowledgeGateway:
             # Failures after the request was sent are not wrapped in URLError.
             raise GrimoireUnavailable(f"Connection to Grimoire failed: {exc}") from exc
 
-        if len(data) > MAX_HTTP_RESPONSE_BYTES:
+        if len(data) > max_bytes:
             raise InvalidResponse("Grimoire response exceeds the allowed size.")
 
         try:
@@ -408,20 +396,7 @@ class KnowledgeGateway:
         if not candidate.is_file():
             return None
 
-        try:
-            size = candidate.stat().st_size
-        except OSError as exc:
-            raise InvalidDocument(f"Unable to read local document: {source}:{path}") from exc
-
-        if size > MAX_LOCAL_DOCUMENT_BYTES:
-            raise InvalidDocument(f"Document exceeds the maximum readable size ({MAX_LOCAL_DOCUMENT_BYTES} bytes): {source}:{path}")
-
-        try:
-            return candidate.read_text(encoding="utf-8-sig")
-        except UnicodeDecodeError as exc:
-            raise InvalidDocument(f"Document is not valid UTF-8: {source}:{path}") from exc
-        except OSError as exc:
-            raise InvalidDocument(f"Unable to read local document: {source}:{path}") from exc
+        return read_document(candidate, f"{source}:{path}")
 
     # ------------------------------------------------------------------
     # Search result normalization
@@ -450,31 +425,22 @@ class KnowledgeGateway:
         if not isinstance(item, dict):
             return None
 
-        source = item.get("source")
-        path = item.get("path")
-
-        if not isinstance(source, str):
-            return None
-
-        if not isinstance(path, str):
-            return None
-
         try:
-            source = cls._validate_source(source)
-            path = cls._validate_document_path(path)
+            source = cls._validate_source(item.get("source"))
+            path = cls._validate_document_path(item.get("path"))
         except ValueError:
             return None
 
         title = item.get("title")
         category = item.get("category")
 
-        if not isinstance(title, str):
-            title = None
-
-        if not isinstance(category, str):
-            category = None
-
-        return {"source": source, "title": title, "category": category, "path": path, "snippet": cls._clean_snippet(item.get("snippet"))}
+        return {
+            "source": source,
+            "title": title if isinstance(title, str) else None,
+            "category": category if isinstance(category, str) else None,
+            "path": path,
+            "snippet": cls._clean_snippet(item.get("snippet")),
+        }
 
     # ------------------------------------------------------------------
     # Search
@@ -516,19 +482,6 @@ class KnowledgeGateway:
         return results
 
     # ------------------------------------------------------------------
-    # Tool-facing search
-    # ------------------------------------------------------------------
-
-    def search_for_tool(self, query: str, category: str | None = None, limit: int = DEFAULT_LIMIT) -> dict[str, Any]:
-        """Tool-call result, echoing the validated query and category that were searched."""
-        query = self._validate_query(query)
-        category = self._validate_category(category)
-
-        results = self.search(query=query, category=category, limit=limit)
-
-        return {"query": query, "category": category, "results": results}
-
-    # ------------------------------------------------------------------
     # Document reading
     # ------------------------------------------------------------------
 
@@ -565,11 +518,4 @@ class KnowledgeGateway:
         source = self._validate_source(source)
         path = self._validate_document_path(path)
 
-        content = self.read(source=source, path=path)
-
-        truncated = len(content) > max_chars
-
-        if truncated:
-            content = content[:max_chars]
-
-        return {"source": source, "path": path, "content": content, "truncated": truncated, "content_chars": len(content)}
+        return bounded_read(source, path, self.read(source=source, path=path), max_chars)

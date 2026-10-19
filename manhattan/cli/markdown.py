@@ -7,21 +7,15 @@ unfinished tail is redrawn, as plain text.
 
 from __future__ import annotations
 
-from re import compile as re_compile
+from re import match
 from dataclasses import dataclass, field
 
-FENCE_PATTERN = re_compile(r"^(\s{0,3})(`{3,}|~{3,})(.*)$")
 
 
-
-def _fence_info(line: str) -> tuple[str, str] | None:
-    """``(delimiter, info string)`` if ``line`` opens or closes a fence."""
-    match = FENCE_PATTERN.match(line)
-
-    if match is None:
-        return None
-
-    return match.group(2), match.group(3).strip()
+def _fence(line: str) -> str | None:
+    """The delimiter, a run of backticks or tildes, if ``line`` opens or closes a fence."""
+    found = match(r" {0,3}(`{3,}|~{3,})", line)
+    return found.group(1) if found else None
 
 
 
@@ -67,10 +61,6 @@ class MarkdownStream:
         self._saw_content = False
 
     # -- inspection ------------------------------------------------------
-
-    @property
-    def empty(self) -> bool:
-        return not self.buffer.strip()
 
     def tail(self, max_lines: int = 0) -> str:
         """The uncommitted text, limited to the last ``max_lines`` for display."""
@@ -125,17 +115,17 @@ class MarkdownStream:
 
             line = self.buffer[offset:end]
             offset = end + 1
-            info = _fence_info(line)
+            delimiter = _fence(line)
 
             if self._fence is not None:
                 # Inside a fence only a matching delimiter closes it.
-                if info is not None and info[0][0] == self._fence[0] and len(info[0]) >= len(self._fence):
+                if delimiter is not None and delimiter[0] == self._fence[0] and len(delimiter) >= len(self._fence):
                     return offset
 
                 continue
 
-            if info is not None:
-                self._fence = info[0]
+            if delimiter is not None:
+                self._fence = delimiter
                 self._saw_content = True
                 continue
 

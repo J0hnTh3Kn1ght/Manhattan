@@ -13,6 +13,9 @@
 /projects/*
 !/projects/.gitkeep
 
+# The test suite is kept for local development only.
+/tests/
+
 # Interrupted downloads and setup scratch files.
 *.part
 .setup-*

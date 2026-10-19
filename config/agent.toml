@@ -11,7 +11,7 @@ endpoint = "http://127.0.0.1:8080"
 # Only a label: llama-server serves the model it was started with.
 name = "local"
 display_name = "GLM-4.7-Flash-Q4_K"
-# Must match CTX_SIZE in profiles.conf.
+# Used only until llama-server reports its window (CTX_SIZE in profiles.conf).
 context_tokens = 32768
 # Reasoning and whole-file writes both count against this limit.
 max_output_tokens = 8192
@@ -19,15 +19,23 @@ temperature = 0.2
 top_p = 0.95
 request_timeout = 600.0
 connect_timeout = 5.0
+# Tokenizer-dependent; feeds the context meter and the room left for tool
+# results until the server reports real usage. GLM-class models: 3.6 to 4.0.
+chars_per_token = 3.8
+# How the model opens a tool call: "<tool_call>" for GLM and Qwen,
+# "[TOOL_CALLS]" for Mistral. Withheld when it appears on a round without tools.
+tool_call_marker = "<tool_call>"
 
 [agent]
 # Tool rounds per turn before the model must answer without tools.
 max_tool_rounds = 10
 # Ceilings for a 32768-token window; each result is also capped by the room
-# left in the conversation. Scale them with model.context_tokens.
+# left in the conversation. Scale them with CTX_SIZE in profiles.conf.
 tool_result_max_chars = 16000
 search_limit = 5
 read_chars = 12000
+# Past this share of the window, earlier turns' tool results are trimmed from
+# what the model sees, oldest first; /history keeps the full text.
 context_warn_ratio = 0.85
 
 # Lets the agent list, read and write files in projects/<folder>/. Every write
@@ -43,9 +51,32 @@ spinner = true
 context_meter = true
 tool_details = true
 stream_tail_lines = 8
+# Lines of a write's diff shown before the approval question.
+diff_preview_lines = 40
+
+# Style overrides, read at startup; names left out keep their defaults.
+# theme uses rich syntax:            "manhattan.label" = "bold color(39)"
+# prompt_style uses prompt_toolkit:  "prompt" = "bold #00afff"
+[ui.theme]
+
+[ui.prompt_style]
+
+[hardware_monitoring]
+# GPU, VRAM, RAM and CPU bars under the prompt; /hardware shows the details.
+enabled = true
+# Seconds between readings (0.5 to 30).
+interval = 2.0
+# Yellow and red levels.
+auto_levels = true
+gpu_warn = 85.0
+gpu_hot = 95.0
+cpu_warn = 80.0
+cpu_hot = 90.0
+# Percent, for GPU load, VRAM and RAM.
+usage_warn = 75
+usage_hot = 90
 
 [history]
 # Off by default. When enabled, files are local and owner-only.
 persist_input = false
 persist_session = false
-max_input_entries = 1000

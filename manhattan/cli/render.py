@@ -8,17 +8,20 @@ from __future__ import annotations
 
 from time import monotonic
 from dataclasses import dataclass
-from typing import Any, Iterable, Sequence
+from typing import Any, Sequence
 
-from rich.console import Console, ConsoleOptions, RenderResult
+from rich.console import Console, ConsoleOptions, Group, RenderableType, RenderResult
 from rich.live import Live
+from rich.errors import StyleSyntaxError
 from rich.markdown import Heading, Markdown
+from rich.style import Style
 from rich.table import Table
 from rich.text import Text
 from rich.theme import Theme
 
 from ..agent.events import AgentError, AgentEvent, AgentNotice, AssistantFinished, AssistantStarted, AssistantThinking, AssistantToken, ToolFailed, ToolFinished, ToolStarted, TurnCancelled, TurnFinished, TurnStarted
-from ..config import Config
+from ..config import Config, ConfigError, HardwareConfig
+from .hardware import HardwareMonitor, status_segments
 from .markdown import MarkdownStream
 
 # Colour numbers match scripts/lib/manhattan-ui.sh: 39 DeepSkyBlue1 for
@@ -34,6 +37,11 @@ MANHATTAN_THEME = Theme(
         "manhattan.notice": "yellow",
         "manhattan.status": "dim",
         "manhattan.key": "color(75)",
+        "manhattan.hw.label": "color(39)",
+        "manhattan.hw.bar": "color(75)",
+        "manhattan.hw.value": "dim",
+        "manhattan.hw.warn": "yellow",
+        "manhattan.hw.hot": "bold red",
         "markdown.h1": "bold",
         "markdown.h2": "bold",
         "markdown.h3": "bold",
@@ -43,11 +51,18 @@ MANHATTAN_THEME = Theme(
     }
 )
 
-RUNNING = "●"
-SUCCESS = "✓"
-FAILURE = "✗"
+def build_theme(overrides: dict[str, str]) -> Theme:
+    styles = dict(MANHATTAN_THEME.styles)
 
-SPINNER_FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+    for name, value in overrides.items():
+        try:
+            styles[name] = Style.parse(value)
+        except StyleSyntaxError as exc:
+            raise ConfigError(f"ui.theme.{name}: {exc}") from exc
+
+    return Theme(styles)
+
+
 
 ERROR_HINTS: dict[str, str] = {
     "transport": "Start the backend with `ai-start`, then try again.",
@@ -78,9 +93,10 @@ class WorkingIndicator:
 
     def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
         elapsed = monotonic() - self.started
+        spinner_frames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
         if self.animate:
-            frame = SPINNER_FRAMES[int(elapsed * 10) % len(SPINNER_FRAMES)]
+            frame = spinner_frames[int(elapsed * 10) % len(spinner_frames)]
         else:
             frame = "·"
 
@@ -89,12 +105,28 @@ class WorkingIndicator:
 
 
 
+@dataclass
+class HardwareLine:
+    """Re-read on every refresh of the live region; the monitor caches between samples."""
+
+    monitor: HardwareMonitor
+    settings: HardwareConfig
+
+    def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
+        segments = status_segments(self.monitor.snapshot(), options.max_width, self.settings)
+
+        if segments:
+            yield Text.assemble(*((text, f"manhattan.hw.{level}") for level, text in segments), no_wrap=True, overflow="crop")
+
+
+
 
 
 class ConsoleRenderer:
-    def __init__(self, config: Config, console: Console | None = None) -> None:
+    def __init__(self, config: Config, console: Console | None = None, hardware: HardwareMonitor | None = None) -> None:
         self.config = config
-        self.console = console or Console(theme=MANHATTAN_THEME, no_color=not config.ui.color, highlight=False, soft_wrap=False)
+        self.console = console or Console(theme=build_theme(config.ui.theme), no_color=not config.ui.color, highlight=False, soft_wrap=False)
+        self.hardware = hardware
 
         self._live: Live | None = None
         self._stream = MarkdownStream()
@@ -103,7 +135,6 @@ class ConsoleRenderer:
         self._label_shown = False
         self._streaming = False
         self._last_block: str | None = None
-        self._turn_started = 0.0
 
     # -- generic output --------------------------------------------------
 
@@ -125,7 +156,7 @@ class ConsoleRenderer:
         self._print(Text(message, style="manhattan.notice"))
 
     def error(self, message: str, detail: str | None = None) -> None:
-        self._print(Text(f"{FAILURE} {message}", style="manhattan.fail"))
+        self._print(Text(f"✗ {message}", style="manhattan.fail"))
 
         if detail and self.config.debug:
             self._print(Text(f"  {detail}", style="manhattan.detail"))
@@ -145,13 +176,6 @@ class ConsoleRenderer:
         self.blank()
         self._print(Text(title, style="manhattan.label"))
         self._print(table)
-
-    def print_lines(self, lines: Iterable[str], style: str | None = None) -> None:
-        for line in lines:
-            self._print(Text(line, style=style or ""))
-
-    def rule(self) -> None:
-        self.console.rule(style="manhattan.detail")
 
     def banner(self, subtitle: str, hints: Sequence[str] = ()) -> None:
         self.console.print()
@@ -175,7 +199,6 @@ class ConsoleRenderer:
     # TurnStarted -------------------------------------------------------
 
     def _on_TurnStarted(self, event: TurnStarted) -> None:
-        self._turn_started = monotonic()
         self._stream.reset()
         self._label_shown = False
         self._streaming = False
@@ -218,7 +241,7 @@ class ConsoleRenderer:
     def _on_ToolStarted(self, event: ToolStarted) -> None:
         self._blank_live()
         self.blank()
-        self._print(Text.assemble((f"{RUNNING} ", "manhattan.tool"), (event.title, "manhattan.tool")))
+        self._print(Text.assemble(("● ", "manhattan.tool"), (event.title, "manhattan.tool")))
 
         if self.config.ui.tool_details:
             self._details(event.details)
@@ -234,7 +257,7 @@ class ConsoleRenderer:
         if self.config.debug:
             suffix = f"  ({event.duration_ms:.0f} ms, {event.result_chars} chars)"
 
-        self._print(Text.assemble((f"{SUCCESS} ", "manhattan.ok"), (event.summary, "manhattan.ok"), (suffix, "manhattan.detail")))
+        self._print(Text.assemble(("✓ ", "manhattan.ok"), (event.summary, "manhattan.ok"), (suffix, "manhattan.detail")))
 
         if self.config.ui.tool_details:
             self._details(event.details)
@@ -245,7 +268,7 @@ class ConsoleRenderer:
         self._set_status("Working")
 
     def _on_ToolFailed(self, event: ToolFailed) -> None:
-        self._print(Text.assemble((f"{FAILURE} ", "manhattan.fail"), (event.error, "manhattan.fail")))
+        self._print(Text.assemble(("✗ ", "manhattan.fail"), (event.error, "manhattan.fail")))
 
         if event.detail and self.config.debug:
             self._print(Text(f"  {event.detail}", style="manhattan.detail"))
@@ -303,7 +326,7 @@ class ConsoleRenderer:
         if not self.interactive or self._live is not None:
             return
 
-        self._live = Live(self._indicator(), console=self.console, refresh_per_second=10, transient=True, auto_refresh=True)
+        self._live = Live(self._body(self._indicator()), console=self.console, refresh_per_second=10, transient=True, auto_refresh=True)
         self._live.start()
 
     def _set_status(self, status: str) -> None:
@@ -312,7 +335,13 @@ class ConsoleRenderer:
             self._status_started = monotonic()
 
         if self._live is not None and not self._streaming:
-            self._live.update(self._indicator())
+            self._live.update(self._body(self._indicator()))
+
+    def _body(self, renderable: RenderableType) -> RenderableType:
+        if self.hardware is None or not self.config.hardware_monitoring.enabled:
+            return renderable
+
+        return Group(renderable, HardwareLine(self.hardware, self.config.hardware_monitoring))
 
     def _indicator(self) -> WorkingIndicator:
         return WorkingIndicator(label=self._status, started=self._status_started, animate=self.config.ui.spinner and self.interactive)
@@ -329,18 +358,18 @@ class ConsoleRenderer:
 
     def _blank_live(self) -> None:
         if self._live is not None:
-            self._live.update(Text(""))
+            self._live.update(self._body(Text("")))
 
     def _update_tail(self) -> None:
         if self._live is None:
             return
 
         tail = self._stream.tail(self.config.ui.stream_tail_lines)
-        self._live.update(Text(tail) if tail else Text(""))
+        self._live.update(self._body(Text(tail) if tail else Text("")))
 
     def _clear_tail(self) -> None:
         if self._live is not None:
-            self._live.update(self._indicator())
+            self._live.update(self._body(self._indicator()))
 
     def _finish_live(self) -> None:
         if self._live is not None:
