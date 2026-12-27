@@ -25,6 +25,7 @@
 - [Workspace](#workspace)
 - [Agent commands](#agent-commands)
 - [Configuration](#configuration)
+- [Backups](#backups)
 - [Security model](#security-model)
 - [Project layout](#project-layout)
 - [Troubleshooting](#troubleshooting)
@@ -87,8 +88,9 @@ so the same loop can sit behind an editor bridge or another front-end.
 
 ## Installation
 
-Setup installs everything in one pass. Each step detects what is already
-done and skips it, so the same command also repairs or updates an install.
+One command sets the whole thing up. Each step looks at what is already in
+place and skips it, so you can run it again any time to repair an install —
+and `manhattan-setup update` when you want to pull a newer version.
 
 ```sh
 cd Manhattan-AI
@@ -111,11 +113,12 @@ Useful variations:
 scripts/manhattan-setup --yes          # accept every default, no questions
 scripts/manhattan-setup --dry-run      # show the plan, change nothing
 scripts/manhattan-setup --backend cpu  # build without GPU support
+scripts/manhattan-setup update         # pull a newer version, rebuild, restart
 scripts/manhattan-setup doctor         # check an existing install
 ```
 
-Setup asks for `sudo` only to install system packages. The full log is
-written to `logs/setup.log`.
+Setup only asks for `sudo` when it installs system packages, and it keeps a
+full log in `logs/setup.log` if you want to see exactly what it did.
 
 ## Running
 
@@ -125,17 +128,20 @@ grimoire-start      # start the knowledge server (optional)
 manhattan-agent     # open the agent
 ```
 
-The two servers are independent. Without Grimoire the agent still runs, and
-knowledge tools report the base as unavailable.
+The two servers are independent of each other. Grimoire is optional: without
+it the agent runs just the same, and the knowledge tools simply report that
+the base is unavailable.
 
 | Command | Purpose |
 | --- | --- |
 | `ai-start [profile]` | Start llama-server as a systemd user service |
-| `ai-stop` | Stop it |
+| `ai-stop [profile]` | Stop it |
+| `ai-restart [profile]` | Restart it — stops the profile, then starts it again |
+| `ai-logs [profile]` | Follow the server log (`-n LINES`, `--no-follow`) |
 | `grimoire-start` / `grimoire-stop` | Start or stop the knowledge server |
 | `knowledge-index` | Rebuild the knowledge indexes |
 | `manhattan-agent` | The agent; `--status`, `-p "prompt"`, `--debug` |
-| `manhattan-setup` | Install, repair, and manage models |
+| `manhattan-setup` | Install, update, repair, and manage models |
 
 Server profiles trade VRAM headroom for speed:
 
@@ -147,8 +153,9 @@ Server profiles trade VRAM headroom for speed:
 
 ## Models
 
-Any GGUF model on Hugging Face can be installed. Installing a model downloads
-it, verifies it, makes it active and offers to restart the server.
+You can run any GGUF model from Hugging Face, not just the presets. Installing
+one downloads it, checks it against its SHA-256, makes it active and offers to
+restart the server for you.
 
 ```sh
 manhattan-setup model list                       # presets and installed models
@@ -157,6 +164,7 @@ manhattan-setup model files owner/repo           # GGUF files in a repository
 manhattan-setup model install qwen3-coder-30b    # install a preset
 manhattan-setup model install owner/repo file.gguf
 manhattan-setup model use glm-4.7-flash          # switch to an installed model
+manhattan-setup model remove qwen3-coder-30b     # delete one (never the active model)
 ```
 
 | Preset | Size | Notes |
@@ -172,8 +180,8 @@ Split models (`-00001-of-0000N.gguf`) are downloaded part by part. Set
 
 ## Knowledge base
 
-The agent answers from two libraries. It can only read them: nothing is
-added or changed without you.
+The agent draws its answers from two libraries, and it can only ever read
+them — nothing is added or changed behind your back.
 
 - **Grimoire.** Manhattan is built with security work in mind, so it comes
 with Grimoire: an offline library of cybersecurity references, such as
@@ -248,7 +256,9 @@ documentation.
 | `/help [command]` | Commands and key bindings |
 | `/clear` | Start a fresh conversation |
 | `/reset` | Clear and reload the configuration |
-| `/history [n\|save]` | Inspect the session or save a transcript |
+| `/retry` | Regenerate the answer to your last message |
+| `/undo` | Remove the last message and its answer |
+| `/history [n\|save\|load]` | Inspect the session, save a transcript, or load a saved one |
 | `/model` | Model and sampling parameters |
 | `/context` | Context window usage |
 | `/tools` | Available tools |
@@ -256,8 +266,15 @@ documentation.
 | `/knowledge read <source> <path>` | Read one document |
 | `/config [set\|get\|save]` | Show or change settings |
 | `/status` | Backend, knowledge and session status |
+| `/hardware` | GPU, VRAM, RAM and CPU readings |
 | `/debug [on\|off]` | Tool arguments, timings and token counts |
+| `/cmd <command>` | Run a shell command yourself, on the host |
 | `/exit` | Leave |
+
+Slash commands are yours to run, not the model's. `/cmd` is the clearest
+example: it runs on your own shell, with your permissions, and is never a tool
+the agent can reach — the agent still has no way to run anything (see
+[Security model](#security-model)).
 
 | Key | Action |
 | --- | --- |
@@ -287,6 +304,22 @@ not report one.
 
 Prompt history and transcripts are not written to disk unless you enable
 `history.persist_input` or `history.persist_session`.
+
+## Backups
+
+When you want a snapshot of your work, `backup` rolls your projects, your
+settings and the knowledge index into a single `.tar.gz`. `restore` unpacks
+one again, and it never clobbers what is already there: the current copies are
+set aside as `.bak.<timestamp>` first.
+
+```sh
+manhattan-setup backup                     # write backups/manhattan-backup-<date>-<time>.tar.gz
+manhattan-setup backup ~/drive             # into a folder, or give a file name instead
+manhattan-setup restore backups/manhattan-backup-20261226-143000.tar.gz
+```
+
+Both accept `--dry-run` to show the plan without touching anything, and `-y`
+to skip the confirmation.
 
 ## Security model
 
