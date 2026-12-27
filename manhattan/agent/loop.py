@@ -102,7 +102,7 @@ class Agent:
         self.config = config
         self.transport = transport
         self.tools = tools
-        self.conversation = conversation or Conversation(build_system_prompt(tools.names))
+        self.conversation = conversation or Conversation(build_system_prompt(tools.names, tools.knowledge_sources()))
         self.cancellation = Cancellation()
         self.turns = 0
         #: The window llama-server reports; model.context_tokens stands in until it does.
@@ -116,8 +116,9 @@ class Agent:
     # session control
 
     def clear(self) -> None:
-        # Rebuilt each time: /reset may have changed which tools are offered.
-        self.conversation.clear(build_system_prompt(self.tools.names))
+        # Rebuilt each time: /reset may have changed which tools are offered,
+        # and knowledge-index may have added a folder since the session opened.
+        self.conversation.clear(build_system_prompt(self.tools.names, self.tools.knowledge_sources()))
         self.turns = 0
 
     def cancel(self) -> None:
@@ -173,11 +174,10 @@ class Agent:
     def _ensure_server_context(self) -> None:
         """Learn the context window once and keep it for the session.
 
-        The window only changes when llama-server restarts, so probing /props on
-        every turn is wasted work. A ContextOverflow clears the cache so the next
-        turn re-probes, which recovers a window the restart shrank. A restart onto
-        a *larger* window raises nothing, so the extra room is used only after the
-        agent process itself restarts (or a fresh /props probe, e.g. the /model command).
+        The window changes only when llama-server restarts, so probing /props
+        every turn is wasted work. A ContextOverflow clears the cache, so a
+        window a restart shrank is picked up on the next turn; a larger one at
+        the next explicit probe.
         """
         if self.server_context is None:
             self.server_info()

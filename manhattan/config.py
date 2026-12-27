@@ -103,9 +103,13 @@ class AgentConfig:
     read_chars: int = 6_000
     context_warn_ratio: float = 0.85
 
-    # Off by default. When on, writes are confined to projects/ and approved
-    # diff by diff.
+    # Lets the agent write under projects/, one approved diff at a time. The
+    # dataclass default is off; config/agent.toml ships it on.
     workspace_enabled: bool = False
+
+
+
+
 
 @dataclass
 class UIConfig:
@@ -358,10 +362,6 @@ def _apply_table(section: Any, table: dict[str, Any], prefix: str) -> None:
     known = {f.name for f in fields(section)}
 
     for key, value in table.items():
-        # Written by /config save in older versions; ignored so those files still load.
-        if f"{prefix}{key}" in {"history.max_input_entries"}:
-            continue
-
         if key not in known:
             raise ConfigError(f"Unknown configuration key: {prefix}{key}")
 

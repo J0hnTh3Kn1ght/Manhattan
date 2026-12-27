@@ -8,6 +8,8 @@ own containment; this class adds no filesystem access.
 
 from __future__ import annotations
 
+from collections import Counter
+from itertools import zip_longest
 from typing import Any
 
 from pathguard import validate_relative_path
@@ -17,6 +19,63 @@ from .errors import GatewayError, InvalidDocument
 from .gateway import KnowledgeGateway
 from .local import LocalKnowledge
 from .paths import bounded_read
+from .query import plan
+
+
+
+def _key_of(item: dict[str, Any]) -> tuple[str, str]:
+    return (str(item.get("source", "")), str(item.get("path", "")))
+
+
+
+def _by_agreement(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One entry per document, ordered by how many of a stage's queries found it.
+
+    The broadest stage runs one query per term, so a document that answered
+    three of them is a better match than one that answered only the first.
+    The sort is stable, so documents that agree equally keep the backend's own
+    ranking, which already put the most discriminating term first.
+
+    Collapsing the repeats here and not in the caller is what keeps the
+    interleave fair: a document left in three times would take three of one
+    source's slots and give two of them away when the duplicates were dropped.
+    """
+    agreement = Counter(_key_of(item) for item in items)
+    unique: dict[tuple[str, str], dict[str, Any]] = {}
+
+    for item in items:
+        unique.setdefault(_key_of(item), item)
+
+    return sorted(unique.values(), key=lambda item: -agreement[_key_of(item)])
+
+
+
+def _interleave(local: list[dict[str, Any]], grimoire: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
+    """Alternate between the sources, local taking the first slot, dropping repeats.
+
+    Asking Grimoire only for what local left over meant a corpus of thousands
+    of documents went unread whenever the operator's own notes filled the page.
+    """
+    found: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+
+    for pair in zip_longest(local, grimoire):
+        for item in pair:
+            if item is None:
+                continue
+
+            key = _key_of(item)
+
+            if key in seen:
+                continue
+
+            seen.add(key)
+            found.append(item)
+
+            if len(found) >= limit:
+                return found
+
+    return found
 
 
 
@@ -40,7 +99,12 @@ class KnowledgeBase:
     # ------------------------------------------------------------------
 
     def search(self, query: str, category: str | None = None, limit: int = DEFAULT_LIMIT) -> list[dict[str, Any]]:
-        """Search every source, local first. One provider failing never hides the other."""
+        """Search every source, local first, widening the query only when nothing matched.
+
+        One provider failing never hides the other, and neither provider can
+        crowd the other out: both are asked for the whole limit and the answers
+        are interleaved.
+        """
         # The same ceiling as the Grimoire path; the schema's maximum is advisory.
         limit = KnowledgeGateway._validate_limit(limit)
 
@@ -48,24 +112,37 @@ class KnowledgeBase:
         query = KnowledgeGateway._validate_query(query)
         category = KnowledgeGateway._validate_category(category)
 
-        results: list[dict[str, Any]] = list(self.local.search(query, category=category, limit=limit))
-
         grimoire_error: GatewayError | None = None
-        remaining = limit - len(results)
 
-        if remaining > 0:
-            try:
-                for item in self.grimoire.search(query, category=category, limit=remaining):
-                    item.setdefault("origin", "grimoire")
-                    results.append(item)
-            except GatewayError as exc:
-                grimoire_error = exc
+        for stage in plan(query):
+            local_hits: list[dict[str, Any]] = []
+            grimoire_hits: list[dict[str, Any]] = []
 
-        if not results and grimoire_error is not None:
+            for attempt in stage:
+                local_hits.extend(self.local.search(attempt, category=category, limit=limit))
+
+                # Once it has failed it stays failed for this call; retrying every
+                # widening stage would just pay the timeout again.
+                if grimoire_error is not None:
+                    continue
+
+                try:
+                    for item in self.grimoire.search(attempt, category=category, limit=limit):
+                        item.setdefault("origin", "grimoire")
+                        grimoire_hits.append(item)
+                except GatewayError as exc:
+                    grimoire_error = exc
+
+            found = _interleave(_by_agreement(local_hits), _by_agreement(grimoire_hits), limit)
+
+            if found:
+                return found
+
+        if grimoire_error is not None:
             # An empty list would read as "no such knowledge".
             raise grimoire_error
 
-        return results[:limit]
+        return []
 
     def search_for_tool(self, query: str, category: str | None = None, limit: int = DEFAULT_LIMIT) -> dict[str, Any]:
         results = self.search(query, category=category, limit=limit)

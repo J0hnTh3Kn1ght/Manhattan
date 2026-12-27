@@ -14,16 +14,19 @@ KNOWLEDGE_TOOLS: list[dict[str, Any]] = [
         "function": {
             "name": "knowledge_search",
             "description": (
-                "Search the local Grimoire security knowledge base. "
-                "Use this when local documentation may help answer "
-                "the user's question. Returns ranked documents; it "
-                "does not return full document contents."
+                "Search the operator's offline knowledge base: their own "
+                "documents and the Grimoire security corpus, both at once. "
+                "Use it when local documentation may help answer the "
+                "question. Matching is by keyword, not by meaning, so give "
+                "the distinctive terms rather than a sentence: "
+                "'ssrf cloud metadata', not 'how do I exploit SSRF?'. "
+                "Returns ranked documents; it does not return full contents."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "query": {"type": "string", "description": "Concise search query using the concepts you need to investigate."},
-                    "category": {"type": "string", "description": "Optional Grimoire category, such as wikis, dfir, wireless, re-tools."},
+                    "query": {"type": "string", "description": "The distinctive keywords to look for. Not a question, and no filler words."},
+                    "category": {"type": "string", "description": "Optional category, such as wikis, dfir, wireless, re-tools, or one of the operator's own folders."},
                     "limit": {"type": "integer", "description": "Maximum number of results. Use 3-5 normally.", "minimum": 1, "maximum": MAX_LIMIT},
                 },
                 "required": ["query"],
@@ -36,15 +39,14 @@ KNOWLEDGE_TOOLS: list[dict[str, Any]] = [
         "function": {
             "name": "knowledge_read",
             "description": (
-                "Read a specific document from the local Grimoire "
-                "knowledge base. Use the source and path returned by "
-                "knowledge_search. Returns the original local "
-                "Markdown/source when available."
+                "Read a specific document from the offline knowledge base. "
+                "Use the source and path returned by knowledge_search. "
+                "Returns the original local Markdown/source when available."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "source": {"type": "string", "description": "Grimoire source identifier."},
+                    "source": {"type": "string", "description": "Source identifier returned by search."},
                     "path": {"type": "string", "description": "Document path returned by search."},
                     "max_chars": {
                         "type": "integer",

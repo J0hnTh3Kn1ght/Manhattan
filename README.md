@@ -257,10 +257,18 @@ project, and nothing outside it. The shipped `config/agent.toml` has this on.
 Every write stops at the same gate, where you see the diff and decide:
 
 ```
-  [y]es  [n]o  [d]iff in full
+  ▌ y   apply this write
+  ▌ n   discard it
+  ▌ d   show the full diff
+  ▌
+  ▌ ›
 ```
 
-`y` approves, `d` prints the whole diff first, and anything else declines.
+One key per line, so nothing gets approved by reflex. `y` applies the write,
+`d` prints the whole diff and then asks again with just `y` and `n`, and
+anything else declines. The three keys are coloured green, red and yellow, and
+each one is a separate theme entry (`manhattan.approve`, `manhattan.decline`,
+`manhattan.inspect`) you can recolour under `[ui.theme]`.
 
 - The previous version is copied to `~/.local/state/manhattan/workspace-backups`
 before the new one lands, so even an approved mistake is recoverable.

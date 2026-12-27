@@ -1,10 +1,10 @@
-"""Workspace tools, scoped to ``projects/``: list, read and write. No delete, no execute."""
+"""Workspace tools, scoped to ``projects/``: list, search, read and write. No delete, no execute."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from .config import MAX_EDITS_PER_CALL
+from .config import MAX_EDITS_PER_CALL, MIN_SEARCH_CHARS
 from .errors import WorkspaceError, WorkspaceRefused, WriteDenied
 from .workspace import Workspace
 
@@ -22,6 +22,30 @@ WORKSPACE_TOOLS: list[dict[str, Any]] = [
                 "type": "object",
                 "properties": {"project": {"type": "string", "description": "Project name. Omit to list the available projects."}},
                 "required": [],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "workspace_search",
+            "description": (
+                "Find which files contain a piece of text, in one project or "
+                "across all of them. Use this to locate a function, a setting "
+                "or a message instead of reading files one by one. The query "
+                "is literal text, not a regular expression or a glob. Returns "
+                "the file, the line number and the line itself; read the file "
+                "when you need the surrounding context."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": f"Literal text to find, at least {MIN_SEARCH_CHARS} characters.", "minLength": MIN_SEARCH_CHARS},
+                    "project": {"type": "string", "description": "Project to search. Omit to search every project."},
+                    "case_sensitive": {"type": "boolean", "description": "Match case exactly. Defaults to false."},
+                },
+                "required": ["query"],
                 "additionalProperties": False,
             },
         },
@@ -121,6 +145,9 @@ class WorkspaceToolDispatcher:
             if name == "workspace_list":
                 return self._list(arguments)
 
+            if name == "workspace_search":
+                return self._search(arguments)
+
             if name == "workspace_read":
                 return self._read(arguments)
 
@@ -147,6 +174,13 @@ class WorkspaceToolDispatcher:
             return {"projects": list(self.workspace.projects())}
 
         return {"project": project, "files": self.workspace.list_files(project)}
+
+    def _search(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        return self.workspace.search(
+            arguments.get("query"),
+            project=arguments.get("project"),
+            case_sensitive=bool(arguments.get("case_sensitive")),
+        )
 
     def _read(self, arguments: dict[str, Any]) -> dict[str, Any]:
         project = arguments.get("project")

@@ -1,34 +1,39 @@
-"""Local knowledge: the operator's own documents.
+"""Local knowledge: the operator's own documents and source files.
 
 Each subdirectory of ``knowledge/`` is a source. Reads are confined to the
-tree, refuse symlinks, serve document types only and are size-bounded. The
+tree, refuse symlinks, serve allowed types only and are size-bounded. The
 index is built only by the operator running ``knowledge-index``.
 """
 
 from __future__ import annotations
 
-from re import split, sub, UNICODE
+from collections import Counter
+from re import split, sub
 from sqlite3 import connect, Connection, Error, Row
-from unicodedata import normalize
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator
 
 from .config import (
-    DOCUMENT_EXTENSIONS,
     EXCLUDED_KNOWLEDGE_DIRS,
-    LOCAL_TEXT_EXTENSIONS,
+    HEADING_EXTENSIONS,
+    LOCAL_DOCUMENT_EXTENSIONS,
+    LOCAL_MARKUP_EXTENSIONS,
     KNOWLEDGE_DIR,
     KNOWLEDGE_INDEX_PATH,
     MAX_LOCAL_DOCUMENT_BYTES,
     MAX_SNIPPET_CHARS,
+    MAX_TITLE_CHARS,
+    MINIFIED_MARKER,
     SKIPPED_SUBDIRS,
 )
 from pathguard import validate_segment_name
 
 from .errors import InvalidDocument, KnowledgeUnavailable
+from .markup import decode, text_of
 from .paths import read_document, resolve_document
+from .query import fold, MIN_TERM_CHARS, terms_of
 
 
 
@@ -40,6 +45,15 @@ class IndexStats:
     documents: int
     skipped: int
 
+    #: Extensions the walk reached and the index does not take, commonest
+    #: first, so the operator is told what a folder lost instead of reading a
+    #: document count that silently omits it.
+    unsupported: tuple[tuple[str, int], ...] = ()
+
+    @property
+    def unsupported_files(self) -> int:
+        return sum(count for _, count in self.unsupported)
+
 
 
 
@@ -49,28 +63,51 @@ def _validate_source(source: str) -> str:
 
 
 
-def _title_of(path: Path, text: str) -> str:
-    """First Markdown heading, else the filename."""
-    for line in text.splitlines():
-        stripped = line.strip()
-
-        if stripped.startswith("#"):
-            title = stripped.lstrip("#").strip()
-
-            if title:
-                return title[:200]
-
-        if stripped:
-            break
-
+def _stem_title(path: Path) -> str:
     return path.stem.replace("-", " ").replace("_", " ")
+
+
+
+def _title_of(path: Path, text: str) -> str:
+    """First Markdown heading, else the filename.
+
+    Only Markdown is asked for a heading. Everywhere else "#" opens a comment,
+    so a shebang or a "generated, do not edit" banner would become the title.
+    """
+    if path.suffix.lower() in HEADING_EXTENSIONS:
+        for line in text.splitlines():
+            stripped = line.strip()
+
+            if stripped.startswith("#"):
+                title = stripped.lstrip("#").strip()
+
+                if title:
+                    return title[:MAX_TITLE_CHARS]
+
+            if stripped:
+                break
+
+    return _stem_title(path)
+
+
+
+def _indexable_text(path: Path, raw: str) -> tuple[str, str]:
+    """The title and body to index for one file, markup reduced to its text."""
+    if path.suffix.lower() in LOCAL_MARKUP_EXTENSIONS:
+        title, body = text_of(raw)
+
+        return title or _stem_title(path), body
+
+    return _title_of(path, raw), raw
 
 
 
 def _snippet(text: str, query: str) -> str:
     """A short window around the first query term found."""
     flat = sub(r"\s+", " ", text).strip()
-    terms = [t for t in split(r"\W+", query) if len(t) > 1]
+    # Not terms_of: those are folded, and the raw spelling is what finds an
+    # accented body on the first pass, before the folded fallback below.
+    terms = [t for t in split(r"\W+", query) if len(t) >= MIN_TERM_CHARS]
     # Lowercased once; the body can be 200k characters.
     lowered = flat.lower()
     position = -1
@@ -80,6 +117,26 @@ def _snippet(text: str, query: str) -> str:
 
         if position >= 0:
             break
+
+    # Folding a 200k body costs about 10ms, and a row matched on its title or
+    # by prefix expansion reaches here routinely, so the work is skipped
+    # unless an accent is what could have hidden the term.
+    if position < 0 and not (lowered.isascii() and query.isascii()):
+        # The index folds accents, so "configuracao" matches a body that reads
+        # "Configuração" and the raw search above finds nothing to point at.
+        # Folding lines them up; the slice still comes from the original text,
+        # so the snippet keeps its accents.
+        folded = fold(lowered)
+
+        # Only when folding was length-preserving, as it is for any precomposed
+        # letter. A ligature expands, and the offsets would no longer be the
+        # body's own.
+        if len(folded) == len(lowered):
+            for term in terms:
+                position = folded.find(fold(term.lower()))
+
+                if position >= 0:
+                    break
 
     if position < 0:
         return flat[:MAX_SNIPPET_CHARS]
@@ -92,9 +149,12 @@ def _snippet(text: str, query: str) -> str:
 
 
 def _fts_query(raw: str) -> str:
-    """Build an FTS5 MATCH expression with every token quoted, so input is never operator syntax."""
-    folded = normalize("NFKD", raw)
-    tokens = [t for t in split(r"\W+", folded, flags=UNICODE) if t]
+    """Build an FTS5 MATCH expression with every token quoted, so input is never operator syntax.
+
+    Tokenized by query.terms_of, so the terms are the ones the planner widens
+    with and accents are folded in exactly one place.
+    """
+    tokens = terms_of(raw)
 
     if not tokens:
         raise ValueError("query has no searchable terms.")
@@ -167,6 +227,11 @@ class LocalKnowledge:
     # ------------------------------------------------------------------
 
     def _walk(self, source_root: Path) -> Iterator[Path]:
+        """Every file under a source the index may consider, indexable or not.
+
+        The caller applies the type policy, so what the walk rejected can be
+        counted and reported rather than vanishing.
+        """
         stack = [source_root]
 
         while stack:
@@ -189,9 +254,15 @@ class LocalKnowledge:
                     stack.append(entry)
                     continue
 
-                # PDFs and notebooks may live in knowledge/ but are not indexed locally.
-                if entry.suffix.lower() in LOCAL_TEXT_EXTENSIONS:
-                    yield entry
+                # A dotfile is configuration, not knowledge, and .env lives among them.
+                if entry.name.startswith("."):
+                    continue
+
+                yield entry
+
+    @staticmethod
+    def _indexable(file: Path) -> bool:
+        return file.suffix.lower() in LOCAL_DOCUMENT_EXTENSIONS and MINIFIED_MARKER not in file.name.lower()
 
     # ------------------------------------------------------------------
     # Index
@@ -222,6 +293,7 @@ class LocalKnowledge:
         sources = self.sources()
         documents = 0
         skipped = 0
+        unsupported: Counter[str] = Counter()
 
         with self._connect(create=True) as connection:
             connection.execute("drop table if exists docs")
@@ -231,6 +303,11 @@ class LocalKnowledge:
                 source_root = self.root / source
 
                 for file in self._walk(source_root):
+                    if not self._indexable(file):
+                        # Grouped by type: one line naming .ps1 is actionable, a list of paths is not.
+                        unsupported[file.suffix.lower() or file.name] += 1
+                        continue
+
                     if documents >= 20_000:
                         skipped += 1
                         continue
@@ -240,20 +317,25 @@ class LocalKnowledge:
                             skipped += 1
                             continue
 
-                        text = file.read_text(encoding="utf-8-sig")
+                        if file.suffix.lower() in LOCAL_MARKUP_EXTENSIONS:
+                            text = decode(file.read_bytes())
+                        else:
+                            text = file.read_text(encoding="utf-8-sig")
                     except (OSError, UnicodeDecodeError):
                         skipped += 1
                         continue
 
                     relative = file.relative_to(source_root).as_posix()
+                    title, body = _indexable_text(file, text)
 
                     # Enough for snippets without copying the whole corpus into the index.
-                    connection.execute(
-                        "insert into docs (source, title, path, body) values (?, ?, ?, ?)", (source, _title_of(file, text), relative, text[:200_000])
-                    )
+                    connection.execute("insert into docs (source, title, path, body) values (?, ?, ?, ?)", (source, title, relative, body[:200_000]))
                     documents += 1
 
-        return IndexStats(sources=len(sources), documents=documents, skipped=skipped)
+        # Commonest first, then alphabetical, so two runs over one tree read the same.
+        ranked = tuple(sorted(unsupported.items(), key=lambda item: (-item[1], item[0])))
+
+        return IndexStats(sources=len(sources), documents=documents, skipped=skipped, unsupported=ranked)
 
     @property
     def indexed(self) -> bool:
@@ -319,9 +401,14 @@ class LocalKnowledge:
     # ------------------------------------------------------------------
 
     def read(self, source: str, path: str) -> str:
-        candidate = resolve_document(self._source_root(source), path, allowed_extensions=DOCUMENT_EXTENSIONS)
+        candidate = resolve_document(self._source_root(source), path, allowed_extensions=LOCAL_DOCUMENT_EXTENSIONS)
 
         if not candidate.is_file():
             raise InvalidDocument(f"Document not found: {source}:{path}")
 
-        return read_document(candidate, f"{source}:{path}")
+        if candidate.suffix.lower() not in LOCAL_MARKUP_EXTENSIONS:
+            return read_document(candidate, f"{source}:{path}")
+
+        # A saved page declares its own encoding, and is served as the text
+        # the index matched rather than as markup.
+        return read_document(candidate, f"{source}:{path}", decoder=lambda raw: text_of(decode(raw))[1])

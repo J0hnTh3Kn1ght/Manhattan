@@ -33,6 +33,10 @@ MANHATTAN_THEME = Theme(
         "manhattan.fail": "red",
         "manhattan.detail": "dim",
         "manhattan.notice": "yellow",
+        # The write-approval keys, kept apart from the tool-result styles.
+        "manhattan.approve": "bold green",
+        "manhattan.decline": "bold red",
+        "manhattan.inspect": "bold yellow",
         "manhattan.status": "dim",
         "manhattan.key": "color(75)",
         "manhattan.hw.label": "color(39)",

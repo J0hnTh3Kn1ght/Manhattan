@@ -100,6 +100,25 @@ MAX_EDITS_PER_CALL = 32
 
 MAX_LIST_ENTRIES = 400
 
+#: A one-character query matches almost every file and still costs a full scan.
+MIN_SEARCH_CHARS = 2
+
+#: Files one search looks at, readable or not. Bounds the walk itself, so a
+#: tree of binaries cannot be traversed to the end for free.
+MAX_SEARCH_FILES = 600
+
+#: Matching lines one search returns. Bounds what it adds to the context.
+MAX_SEARCH_RESULTS = 60
+
+#: Characters of match data one search may return. The count above is not a
+#: bound on size: 60 clipped lines serialize past the model's tool-result cap,
+#: and a search result has no free-text field, so the agent layer refuses an
+#: oversized one whole instead of trimming it. The search bounds itself.
+MAX_SEARCH_PAYLOAD_CHARS = 6_000
+
+#: A matching line is clipped to this: a minified bundle is one very long line.
+MAX_SEARCH_LINE_CHARS = 200
+
 #: Outside the project, so a planted symlink cannot redirect the copy and
 #: backups do not show up in the project's git status.
 BACKUP_DIR = STATE_DIR / "workspace-backups"

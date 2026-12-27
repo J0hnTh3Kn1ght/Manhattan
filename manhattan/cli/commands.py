@@ -238,8 +238,8 @@ def _handle_help(context: CommandContext) -> CommandResult:
 
 
 def _handle_cmd(context: CommandContext) -> CommandResult:
-    # The raw remainder, not " ".join(argv): shlex-split tokens rejoined would drop
-    # the operator's own quoting and whitespace before the shell re-reads the line.
+    # context.raw keeps the operator's own quoting and whitespace, which the
+    # shell re-reads; the shlex-split argv has already lost both.
     context.app.run_os_cmd(context.raw)
     return CONTINUE
 

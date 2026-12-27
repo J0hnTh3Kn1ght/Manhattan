@@ -14,34 +14,55 @@ ROOT="$(CDPATH='' cd -- "$(dirname -- "$SELF")/.." && pwd)"
 
 CONFIG="$ROOT/config/profiles.conf"
 
-# Seconds to wait for the model to load before giving up on readiness.
-READY_TIMEOUT="${MANHATTAN_READY_TIMEOUT:-120}"
+# Seconds to wait for the model to become ready. Reading a 17 GB model from a
+# cold page cache takes a little over two minutes, so the ceiling sits above it.
+READY_TIMEOUT="${MANHATTAN_READY_TIMEOUT:-300}"
 
 
 
 usage() {
-    printf 'Usage: ai-start [standard|safe|performance]\n\n'
-    printf '  standard     balanced VRAM headroom\n'
-    printf '  safe         more headroom, lower performance\n'
-    printf '  performance  less headroom, higher performance\n\n'
+    printf 'Usage: ai-start [standard|safe|performance] [-v|--verbose]\n\n'
+    printf '  standard       balanced VRAM headroom\n'
+    printf '  safe           more headroom, lower performance\n'
+    printf '  performance    less headroom, higher performance\n\n'
+    printf '  -v, --verbose  print the server log while the model loads\n\n'
     printf 'Without a profile, ACTIVE_PROFILE in config/profiles.conf is used.\n'
+    printf 'Start-up steps are reported as they happen; --verbose adds the raw log.\n'
 }
 
 
 
-case "${1:-}" in
-    -h | --help)
-        usage
-        exit 0
-        ;;
-esac
+VERBOSE=0
+PROFILE=""
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -h | --help)
+            usage
+            exit 0
+            ;;
+        -v | --verbose)
+            VERBOSE=1
+            ;;
+        standard | safe | performance)
+            PROFILE="$1"
+            ;;
+        *)
+            mh_fail "Unknown profile: $1"
+            mh_blank
+            usage
+            exit 1
+            ;;
+    esac
+    shift
+done
 
 if [ -f "$CONFIG" ]; then
     # shellcheck disable=SC1090
     . "$CONFIG"
 fi
 
-PROFILE="${1:-${ACTIVE_PROFILE:-standard}}"
+PROFILE="${PROFILE:-${ACTIVE_PROFILE:-standard}}"
 
 case "$PROFILE" in
     standard | safe | performance) ;;
@@ -111,6 +132,106 @@ probe_health() {
 
 
 
+# The service log since this start. One second of slack, so a line written in
+# the same second as the start is not missed. $1 bounds it to the last N lines.
+journal_since_start() {
+    if [ -n "${1:-}" ]; then
+        journalctl --user -u "$SERVICE" --since "@$(( started - 1 ))" --no-pager -o cat -n "$1" 2>/dev/null || printf ''
+    else
+        journalctl --user -u "$SERVICE" --since "@$(( started - 1 ))" --no-pager -o cat 2>/dev/null || printf ''
+    fi
+}
+
+
+
+# Markers llama-server prints on the way up, newest stage first. They are
+# SRV_INF messages, which the default verbosity emits. The leading colon keeps
+# ": loading model" off the function name in the log prefix and away from
+# "unloading model".
+#
+# Reading the weights logs nothing at all, so through that stretch the elapsed
+# counter, not a marker, is what shows the server is alive.
+phase_of() {
+    case "$1" in
+        *"listening on"*) printf 'listening' ;;
+        *"model loaded"*) printf 'loaded' ;;
+        *": loading model"*) printf 'loading' ;;
+        *) printf 'starting' ;;
+    esac
+}
+
+
+
+phase_label() {
+    case "$1" in
+        loading) printf 'loading the model into memory' ;;
+        loaded) printf 'model loaded' ;;
+        listening) printf 'opening the port' ;;
+        *) printf 'starting the process' ;;
+    esac
+}
+
+
+
+# Is a redrawn stage line waiting for its newline?
+LINE_OPEN=0
+
+if [ -t 1 ]; then
+    TTY_OUT=1
+else
+    TTY_OUT=0
+fi
+
+
+
+# Finish the stage line before anything else writes, so a warning never lands
+# in the middle of it.
+close_line() {
+    if [ "$LINE_OPEN" = 1 ]; then
+        printf '\n'
+        LINE_OPEN=0
+    fi
+}
+
+
+
+# On a terminal the stage line is rewritten in place, so the seconds visibly
+# tick through the silent stretch. Piped output gets one line per stage
+# instead, which keeps a log or a test readable.
+draw_phase() {
+    if [ "$TTY_OUT" = 1 ]; then
+        printf '\r  %s%s%s %-30s %s%ss%s\033[K' \
+            "$MH_ACCENT" "$MH_MARK_STEP" "$MH_RESET" \
+            "$1" \
+            "$MH_LABEL" "$2" "$MH_RESET"
+        LINE_OPEN=1
+    elif [ "$3" = new ]; then
+        printf '  %s%s%s %-30s %s%ss%s\n' \
+            "$MH_ACCENT" "$MH_MARK_STEP" "$MH_RESET" \
+            "$1" \
+            "$MH_LABEL" "$2" "$MH_RESET"
+    fi
+}
+
+
+
+# --verbose: the log lines that appeared since the last poll.
+show_new_log() {
+    [ -n "$1" ] || return 0
+
+    _total="$(printf '%s\n' "$1" | wc -l | tr -d ' ')"
+
+    if [ "$_total" -gt "$LOG_SEEN" ]; then
+        printf '%s\n' "$1" | tail -n +"$(( LOG_SEEN + 1 ))" | while IFS= read -r _line; do
+            printf '    %s%s%s\n' "$MH_LABEL" "$_line" "$MH_RESET"
+        done
+
+        LOG_SEEN="$_total"
+    fi
+}
+
+
+
 mh_title "Manhattan" "Local model server"
 mh_field "profile" "$PROFILE"
 mh_field "endpoint" "$ENDPOINT"
@@ -126,6 +247,8 @@ fi
 
 mh_step "Starting the model server..."
 
+started="$(date +%s)"
+
 if ! systemctl --user start "$SERVICE"; then
     mh_fail "systemd could not start $SERVICE"
     mh_note "Inspect it with: systemctl --user status $SERVICE"
@@ -138,25 +261,75 @@ if ! has_http_client; then
     exit 0
 fi
 
-started="$(date +%s)"
+if command -v journalctl >/dev/null 2>&1; then
+    USE_JOURNAL=1
+else
+    USE_JOURNAL=0
+
+    # Every log line comes from the journal, so --verbose has nothing to show
+    # and would otherwise look like a server that printed nothing.
+    if [ "$VERBOSE" = 1 ]; then
+        mh_warn "No journalctl here, so --verbose has no log to follow."
+        mh_note "Loading progress is still reported, without the server's own lines."
+    fi
+fi
+
 elapsed=0
+PHASE=""
+LOG_SEEN=0
 
 while [ "$elapsed" -lt "$READY_TIMEOUT" ]; do
     if probe_health; then
+        close_line
         mh_ok "Ready in ${elapsed}s."
         mh_note "Connect with: manhattan-agent"
         exit 0
     fi
 
     if ! systemctl --user is-active --quiet "$SERVICE"; then
+        close_line
         mh_fail "The server stopped while loading."
         mh_note "Inspect it with: systemctl --user status $SERVICE"
+
+        if [ "$USE_JOURNAL" = 1 ]; then
+            mh_note "Last lines:"
+            journal_since_start 10 |
+                while IFS= read -r line; do
+                    printf '    %s%s%s\n' "$MH_LABEL" "$line" "$MH_RESET"
+                done
+        fi
+
         exit 1
+    fi
+
+    if [ "$USE_JOURNAL" = 1 ]; then
+        log="$(journal_since_start)"
+        current="$(phase_of "$log")"
+    else
+        log=""
+        current="loading"
+    fi
+
+    if [ "$current" != "$PHASE" ]; then
+        close_line
+        PHASE="$current"
+        fresh=new
+    else
+        fresh=same
+    fi
+
+    draw_phase "$(phase_label "$PHASE")" "$elapsed" "$fresh"
+
+    if [ "$VERBOSE" = 1 ] && [ -n "$log" ]; then
+        close_line
+        show_new_log "$log"
     fi
 
     sleep 1
     elapsed=$(( $(date +%s) - started ))
 done
+
+close_line
 
 mh_warn "Still loading after ${READY_TIMEOUT}s."
 mh_note "The service is running; check progress with:"

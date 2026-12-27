@@ -17,7 +17,7 @@ from tempfile import mkstemp
 from time import strftime, time_ns
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from pathguard import resolve_within, validate_relative_path, validate_segment_name
 
@@ -30,8 +30,13 @@ from .config import (
     MAX_EDITS_PER_CALL,
     MAX_LIST_ENTRIES,
     MAX_READ_BYTES,
+    MAX_SEARCH_FILES,
+    MAX_SEARCH_LINE_CHARS,
+    MAX_SEARCH_PAYLOAD_CHARS,
+    MAX_SEARCH_RESULTS,
     MAX_WRITE_BYTES,
     MAX_WRITES_PER_TURN,
+    MIN_SEARCH_CHARS,
     WORKSPACE_DIR,
     WRITABLE_EXTENSIONS,
     WRITABLE_NAMES,
@@ -97,6 +102,32 @@ def _check_writable_name(relative: Path) -> None:
 
     if suffix not in WRITABLE_EXTENSIONS:
         raise WorkspaceRefused("Not a writable file type. The agent writes ordinary project text: source, config, and documentation.")
+
+
+
+def _clip_line(line: str) -> str:
+    """One matching line, trimmed and clipped to a reviewable length."""
+    line = line.strip()
+
+    if len(line) <= MAX_SEARCH_LINE_CHARS:
+        return line
+
+    return line[: MAX_SEARCH_LINE_CHARS - 1] + "…"
+
+
+
+def _entry_chars(entry: dict[str, Any]) -> int:
+    """What one match costs in the serialized result.
+
+    The 48 covers the four key names, their quoting and the separators, which
+    together outweigh a short path and must not be left out of the budget.
+    """
+    return sum(len(str(value)) for value in entry.values()) + 48
+
+
+
+def _search_is_full(matches: list[dict[str, Any]], payload_chars: int) -> bool:
+    return len(matches) >= MAX_SEARCH_RESULTS or payload_chars >= MAX_SEARCH_PAYLOAD_CHARS
 
 
 
@@ -203,14 +234,20 @@ class Workspace:
     # Listing
     # ------------------------------------------------------------------
 
-    def list_files(self, project: str) -> list[dict[str, Any]]:
-        root = self._project_root(project)
-        entries: list[dict[str, Any]] = []
-        # Breadth first, so a listing cut at MAX_LIST_ENTRIES loses the deepest
-        # files rather than whole top-level folders.
+    def _walk_files(self, root: Path) -> Iterator[tuple[Path, Path, bool]]:
+        """Every file under ``root``, as ``(path, path relative to root, may the agent touch it)``.
+
+        Breadth first, so a caller that stops early loses the deepest files
+        rather than whole top-level folders. Listing and searching share this
+        walk, so neither can reach a file the other cannot.
+
+        Refused files are yielded too, marked false. Filtering them here would
+        hide them from a caller that bounds its own work by what it has seen,
+        and a directory of images would then be walked to the end for free.
+        """
         pending = deque([root])
 
-        while pending and len(entries) < MAX_LIST_ENTRIES:
+        while pending:
             directory = pending.popleft()
 
             try:
@@ -232,22 +269,107 @@ class Workspace:
 
                 relative = child.relative_to(root)
 
-                # A file the agent may never touch is not even listed.
-                if not _is_permitted(relative):
-                    continue
+                yield child, relative, _is_permitted(relative)
 
-                try:
-                    size = child.stat().st_size
-                except OSError:
-                    continue
+    def list_files(self, project: str) -> list[dict[str, Any]]:
+        root = self._project_root(project)
+        entries: list[dict[str, Any]] = []
 
-                entries.append({"path": relative.as_posix(), "bytes": size})
+        for child, relative, permitted in self._walk_files(root):
+            # A file the agent may never touch is not even listed.
+            if not permitted:
+                continue
 
-                if len(entries) >= MAX_LIST_ENTRIES:
-                    break
+            try:
+                size = child.stat().st_size
+            except OSError:
+                continue
+
+            entries.append({"path": relative.as_posix(), "bytes": size})
+
+            if len(entries) >= MAX_LIST_ENTRIES:
+                break
 
         entries.sort(key=lambda item: item["path"])
         return entries
+
+    # ------------------------------------------------------------------
+    # Searching
+    # ------------------------------------------------------------------
+
+    def search(self, query: Any, project: Any = None, case_sensitive: bool = False) -> dict[str, Any]:
+        """Find a literal string in project text, reaching exactly what reading reaches.
+
+        Literal, never a pattern: a model-supplied regular expression could
+        backtrack for seconds inside the agent process, and what a reader looks
+        for is almost always literal text anyway.
+        """
+        if not isinstance(query, str):
+            raise WorkspaceRefused("query must be a string.")
+
+        needle = query.strip()
+
+        if len(needle) < MIN_SEARCH_CHARS:
+            raise WorkspaceRefused(f"Give at least {MIN_SEARCH_CHARS} characters to search for.")
+
+        if project in (None, ""):
+            roots = [self._project_root(name) for name in self.projects()]
+        else:
+            roots = [self._project_root(str(project))]
+
+        comparable = needle if case_sensitive else needle.lower()
+        matches: list[dict[str, Any]] = []
+        scanned = 0
+        truncated = False
+
+        payload_chars = 0
+
+        for root in roots:
+            for path, relative, permitted in self._walk_files(root):
+                if scanned >= MAX_SEARCH_FILES or _search_is_full(matches, payload_chars):
+                    # Reaching another file with the budget already spent is
+                    # what proves something was left unsearched.
+                    truncated = True
+                    break
+
+                # Counted before the read and whether or not the file is one
+                # the agent may touch: a tree of images costs a walk step each,
+                # and a budget of files it could open would never bound it.
+                scanned += 1
+
+                if not permitted:
+                    continue
+
+                try:
+                    if path.stat().st_size > MAX_READ_BYTES:
+                        continue
+
+                    text = path.read_text(encoding="utf-8")
+                except (OSError, UnicodeDecodeError):
+                    continue
+
+                # One scan of the whole file before paying for a line-by-line pass.
+                if comparable not in (text if case_sensitive else text.lower()):
+                    continue
+
+                for number, line in enumerate(text.splitlines(), start=1):
+                    if comparable not in (line if case_sensitive else line.lower()):
+                        continue
+
+                    # Checked before appending, not after: a search whose last
+                    # match lands exactly on the ceiling left nothing behind.
+                    if _search_is_full(matches, payload_chars):
+                        truncated = True
+                        break
+
+                    entry = {"project": root.name, "path": relative.as_posix(), "line": number, "text": _clip_line(line)}
+                    payload_chars += _entry_chars(entry)
+                    matches.append(entry)
+
+            if truncated:
+                break
+
+        return {"query": needle, "matches": matches, "files_scanned": scanned, "truncated": truncated}
 
     # ------------------------------------------------------------------
     # Reading

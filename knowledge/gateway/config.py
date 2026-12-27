@@ -71,6 +71,38 @@ DOCUMENT_EXTENSIONS: frozenset[str] = LOCAL_TEXT_EXTENSIONS | RENDERED_EXTENSION
 # indexed by Manhattan and never registered with Grimoire.
 # ----------------------------------------------------------------------
 
+#: Source files a local folder may hold. A cloned tool is mostly code with one
+#: README, so indexing documents alone loses almost all of it.
+#:
+#: Grimoire indexes none of these, so the set is Manhattan's alone and stays
+#: out of DOCUMENT_EXTENSIONS, which must keep mirroring Grimoire's DOC_EXT.
+#: None of them admits a secret the document allowlist was holding back:
+#: .env carries its own suffix, and a key or .git/config has none at all.
+LOCAL_CODE_EXTENSIONS: frozenset[str] = frozenset(
+    {
+        ".asm", ".bash", ".bat", ".c", ".cc", ".cmd", ".cpp", ".cs", ".go", ".h", ".hpp", ".java",
+        ".js", ".jsx", ".kt", ".lua", ".mjs", ".nse", ".php", ".pl", ".ps1", ".psd1", ".psm1",
+        ".py", ".rb", ".rs", ".rules", ".s", ".sh", ".sql", ".swift", ".ts", ".tsx", ".vbs",
+        ".yar", ".yara", ".zsh",
+    }
+)
+
+#: Saved pages, the commonest way a corpus arrives that is not a git clone.
+#: Reduced to their text on the way in and on the way out, by gateway.markup.
+LOCAL_MARKUP_EXTENSIONS: frozenset[str] = frozenset({".html", ".htm", ".xhtml"})
+
+#: What a local source indexes and serves. PDFs and notebooks are absent on
+#: purpose: only Grimoire renders them, and it never sees a local source.
+LOCAL_DOCUMENT_EXTENSIONS: frozenset[str] = LOCAL_TEXT_EXTENSIONS | LOCAL_CODE_EXTENSIONS | LOCAL_MARKUP_EXTENSIONS
+
+#: A minified bundle is one unreadable line that would dominate the index.
+MINIFIED_MARKER = ".min."
+
+#: The only formats where a leading "#" is a heading and not a comment. YAML,
+#: shell and Python all open comments with it, so a generated-file banner or a
+#: shebang would otherwise be indexed as the document's title.
+HEADING_EXTENSIONS: frozenset[str] = frozenset({".md", ".markdown", ".mdx"})
+
 KNOWLEDGE_DIR = Path(__file__).resolve().parent.parent
 
 #: Subdirectories of knowledge/ that hold code, not documents.
@@ -96,6 +128,11 @@ DEFAULT_TOOL_READ_CHARS = 12_000
 MAX_TOOL_READ_CHARS = 16_000
 
 MAX_SNIPPET_CHARS = 600
+
+#: Longer than this and the page put its first paragraph in <title>. Here and
+#: not in markup.py because both title paths bound themselves by it: a saved
+#: page's <title> and a Markdown file's first heading.
+MAX_TITLE_CHARS = 200
 
 HTTP_TIMEOUT = 5
 

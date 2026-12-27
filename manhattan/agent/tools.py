@@ -15,6 +15,7 @@ from typing import Any, Protocol
 
 from knowledge.gateway import KnowledgeBase
 from knowledge.gateway.config import MIN_TOOL_READ_CHARS
+from knowledge.gateway.local import LocalKnowledge
 from knowledge.tools import KNOWLEDGE_TOOLS, KnowledgeToolDispatcher
 from workspace import WORKSPACE_TOOLS, Workspace, WorkspaceToolDispatcher
 
@@ -56,6 +57,7 @@ class ToolDispatcher(Protocol):
     @property
     def names(self) -> tuple[str, ...]: ...
     def specs(self) -> list[dict[str, Any]]: ...
+    def knowledge_sources(self) -> dict[str, int]: ...
     def describe_call(self, name: str, arguments: dict[str, Any]) -> ToolPresentation: ...
     def invoke(self, call: ToolCall, arguments: dict[str, Any], budget_chars: int | None = None) -> ToolOutcome: ...
 
@@ -139,6 +141,20 @@ class ToolRegistry:
         """The same read-only gateway the model uses, for ``/knowledge`` browsing."""
         return self.dispatcher.gateway
 
+    def knowledge_sources(self) -> dict[str, int]:
+        """The operator's own knowledge folders and their document counts.
+
+        The local index alone. Whichever gateway already exists answers; when
+        none does the index is read directly, never through the ``dispatcher``
+        property, because the prompt is built at startup and that property
+        exists to keep the Grimoire client out of it. index_summary answers {}
+        when the index is missing, so a session that never indexed still opens.
+        """
+        gateway = self._dispatcher.gateway if self._dispatcher is not None else self.gateway
+        local = gateway.local if gateway is not None else LocalKnowledge()
+
+        return local.index_summary()
+
     # schema
 
     def _build_specs(self) -> list[dict[str, Any]]:
@@ -198,6 +214,13 @@ class ToolRegistry:
             details: tuple[str, ...] = (str(project),) if project else ("all projects",)
             return ToolPresentation("workspace_list", details)
 
+        if name == "workspace_search":
+            query = arguments.get("query")
+            details = (_shorten(str(query), 88),) if isinstance(query, str) and query.strip() else ()
+            project = arguments.get("project")
+            details += (str(project),) if project else ("all projects",)
+            return ToolPresentation("workspace_search", details)
+
         return ToolPresentation(name, ())
 
     def _describe_result(self, name: str, payload: dict[str, Any]) -> ToolPresentation:
@@ -247,6 +270,26 @@ class ToolRegistry:
             chars = payload.get("content_chars")
             chars = chars if isinstance(chars, int) else 0
             return ToolPresentation(f"read {_human_size(chars)}", ())
+
+        if name == "workspace_search":
+            found = payload.get("matches")
+            found = found if isinstance(found, list) else []
+            count = len(found)
+            title = "no matches" if count == 0 else f"{count} match" + ("" if count == 1 else "es")
+
+            if payload.get("truncated"):
+                title += " (truncated)"
+
+            details = [
+                f"{_shorten_path(str(item.get('project', '?')), str(item.get('path', '?')))}:{item.get('line', '?')}"
+                for item in found[:4]
+                if isinstance(item, dict)
+            ]
+
+            if count > len(details):
+                details.append(f"… {count - len(details)} more")
+
+            return ToolPresentation(title, tuple(details))
 
         if name == "workspace_list":
             if "projects" in payload:
