@@ -437,7 +437,7 @@ output.
 
 ---
 
-## Disclaimer
+## Disclaimer :)
 
 A few honest words, since you made it this far.
 
@@ -452,8 +452,7 @@ would rather take my time and ship one solid release than a trickle of
 half-finished ones. So if things look quiet for a while, that is usually when
 something larger is being put together.
 
-It was built with occasional AI assistance, under my direction: the design
-calls, the trade-offs, and what actually stayed in the tree were mine.
+Another point worth making: this was built with AI assistance. Under strict supervision and testing? Yes. Most of the code is mine and nothing landed that I hadn't read. Still, it wouldn't be right to hide it. If that bothers you, consider yourself warned.
 
 And honestly? Do whatever you want with it. Fork it, strip it for parts, build
 your own thing on top of it. I don't mind.
