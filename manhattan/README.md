@@ -84,7 +84,7 @@ These are yours, not the model's. The agent cannot invoke any of them.
 | `/cmd <command>` | Run a shell command on the host |
 | `/exit` | Leave |
 
-`/cmd` is the one that deserves a sentence of its own. It runs on your shell, with your permissions, and it is not a tool. The agent has no route to it and no way to ask for it. The project's "no shell" rule is about what the model can reach, and it was never about limiting you on your own machine.
+`/cmd` is the one that deserves a sentence of its own. It runs on your shell, with your permissions, and it is not a tool. The agent has no route to it and no way to ask for it.
 
 ## Key bindings
 
