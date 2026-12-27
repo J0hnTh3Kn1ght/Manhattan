@@ -3,13 +3,12 @@
 </p>
 
 <p align="center">
-  A local-first agent for the terminal, driven by your own local LLM.<br>
-  Your model, your knowledge, your machine.
+  <sub><i>A local-first agent for the terminal, driven by your own local LLM.<br>
+  Your model, your knowledge, your machine.</i></sub>
 </p>
 
 <p align="center">
   <img src="docs/dr-manhattan.png" alt="Dr. Manhattan" width="320"><br>
-  <sub><i>Named for Dr. Manhattan (Watchmen): self-contained, and running on your machine alone.</i></sub>
 </p>
 
 ---
