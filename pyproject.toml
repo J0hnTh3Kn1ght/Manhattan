@@ -11,17 +11,6 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
 
-[project.scripts]
-manhattan = "manhattan.cli.app:main"
-
-[build-system]
-requires = ["setuptools>=68"]
-build-backend = "setuptools.build_meta"
-
-[tool.setuptools]
-packages = ["manhattan", "manhattan.agent", "manhattan.cli", "knowledge", "knowledge.gateway", "workspace"]
-py-modules = ["pathguard"]
-
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
