@@ -437,9 +437,9 @@ output.
 
 ---
 
-## Disclaimer :)
+## Disclaimer
 
-A few honest words, since you made it this far.
+A few honest words, since you made it this far. :)
 
 This is a side project. I build it in my free time, and it started a little
 while back as an experiment that quietly got bigger than I planned.
