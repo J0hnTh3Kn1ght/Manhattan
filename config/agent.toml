@@ -1,18 +1,16 @@
-# Manhattan-AI agent configuration.
+# Manhattan agent configuration.
 #
 # Overridden by ~/.config/manhattan/agent.toml, then by MANHATTAN_* variables.
 # /config set changes a value for the session; /config save writes the user file.
-# The endpoint must stay on loopback.
+# Server settings live in profiles.conf: the agent connects to SERVER_HOST and
+# SERVER_PORT from there, and asks the server for its context window.
 
 debug = false
 
 [model]
-endpoint = "http://127.0.0.1:8080"
 # Only a label: llama-server serves the model it was started with.
 name = "local"
 display_name = "GLM-4.7-Flash-Q4_K"
-# Used only until llama-server reports its window (CTX_SIZE in profiles.conf).
-context_tokens = 32768
 # Reasoning and whole-file writes both count against this limit.
 max_output_tokens = 8192
 temperature = 0.2
@@ -27,12 +25,13 @@ chars_per_token = 3.8
 tool_call_marker = "<tool_call>"
 
 [agent]
-# Tool rounds per turn before the model must answer without tools.
-max_tool_rounds = 10
+# Tool rounds per turn before the model must answer without tools (0 to 50).
+# A round may hold several calls when the model supports parallel calls.
+max_tool_rounds = 25
 # Ceilings for a 32768-token window; each result is also capped by the room
 # left in the conversation. Scale them with CTX_SIZE in profiles.conf.
 tool_result_max_chars = 16000
-search_limit = 5
+search_limit = 8
 read_chars = 12000
 # Past this share of the window, earlier turns' tool results are trimmed from
 # what the model sees, oldest first; /history keeps the full text.

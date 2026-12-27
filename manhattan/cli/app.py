@@ -5,12 +5,14 @@ from __future__ import annotations
 from argparse import ArgumentParser, Namespace
 from signal import SIGINT, signal
 import sys
+from subprocess import run
 from pathlib import Path
 from typing import Any, Sequence
 
 from rich.console import Console
 
 from ..agent import Agent, ToolRegistry, LlamaServerClient
+from ..agent.conversation import messages_from_transcript
 from ..config import Config, ConfigError, apply_setting, load_config
 from ..security import SecurityViolation
 from workspace import Workspace
@@ -70,6 +72,9 @@ class ManhattanApp:
     def rebuild_tools(self) -> None:
         self.tools = ToolRegistry(self.config.agent, workspace=self._build_workspace())
         self.agent.tools = self.tools
+
+    def run_os_cmd(self, cmd: str) -> None:
+        run(cmd, shell=True, check=False, text=True, stdout=sys.stdout, stderr=sys.stderr, stdin=sys.stdin)
 
     @property
     def input(self) -> InputSession:
@@ -153,6 +158,19 @@ class ManhattanApp:
         except OSError as exc:
             self.ui.error("Unable to write the session file.", str(exc))
             return None
+
+    def load_session(self, path: Path) -> int | None:
+        """Replace the live conversation with a saved transcript; returns the message count, or None on failure."""
+        try:
+            entries = self.sessions.read_messages(path)
+        except (OSError, ValueError) as exc:
+            self.ui.error("Unable to read the session file.", str(exc))
+            return None
+
+        self.agent.conversation.restore(messages_from_transcript(entries))
+        # A transcript saved mid-turn can end on a tool call with no result the server would reject.
+        self.agent.conversation.drop_dangling_tool_calls()
+        return len(self.agent.conversation.visible_messages())
 
     def on_config_changed(self) -> None:
         """Re-apply settings that other components cache."""
@@ -331,7 +349,7 @@ class ManhattanApp:
 
 
 def _parse_args(argv: Sequence[str] | None) -> Namespace:
-    parser = ArgumentParser(prog="manhattan", description="Manhattan-AI local terminal agent.")
+    parser = ArgumentParser(prog="manhattan", description="Manhattan local terminal agent.")
     parser.add_argument("--config", metavar="PATH", help="Configuration file to load instead of the defaults.")
     parser.add_argument("--debug", action="store_true", help="Start with developer output enabled.")
     parser.add_argument("--no-color", action="store_true", help="Disable colour output.")

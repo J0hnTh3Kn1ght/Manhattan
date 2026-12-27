@@ -16,7 +16,7 @@ from typing import Any, Generator, Iterator
 from ..config import Config
 from .cancellation import Cancellation
 from .conversation import ContextStats, Conversation, ToolCall
-from .errors import ManhattanError, TransportError, TurnCancelled
+from .errors import ContextOverflow, ManhattanError, TransportError, TurnCancelled
 from .events import (
     AgentError,
     AgentEvent,
@@ -25,6 +25,7 @@ from .events import (
     AssistantStarted,
     AssistantThinking,
     AssistantToken,
+    AssistantWriting,
     ToolFailed,
     ToolFinished,
     ToolStarted,
@@ -42,7 +43,7 @@ from .tools import ToolDispatcher, unauthorized_tool_result
 class ToolCallTextGuard:
     """Withholds tool-call markup the model writes as plain text.
 
-    Without tools in the request, llama-server does not parse the marker
+    With ``tool_choice`` set to none, llama-server does not parse the marker
     (``<tool_call>`` for GLM and Qwen) and it would arrive as answer text.
     Text streams out except a tail that could still start the marker; from the
     marker on, everything is dropped.
@@ -90,6 +91,7 @@ class RoundResult:
     finish_reason: str | None = None
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
+    reasoning: str | None = None
 
 
 
@@ -135,11 +137,16 @@ class Agent:
         return max(0, int(remaining_tokens * self.config.model.chars_per_token))
 
     def _make_room(self) -> int:
-        """Past agent.context_warn_ratio, trim earlier turns' tool results, oldest first.
+        """Past agent.context_warn_ratio, free earlier turns' room: their reasoning, then their tool results, oldest first.
 
-        Documents are the bulk of the window and can be read again; the questions
-        and answers stay, and so do this turn's results, which the model is using.
+        Reasoning only served the turn that produced it, and documents are the bulk
+        of the window and can be read again. The questions and answers stay, and
+        so does everything in this turn, which the model is using.
         """
+        if self.context_stats().ratio < self.config.agent.context_warn_ratio:
+            return 0
+
+        self.conversation.drop_reasoning(before=self._turn_start)
         trimmed = 0
 
         while self.context_stats().ratio >= self.config.agent.context_warn_ratio and self.conversation.elide_oldest_tool_result(before=self._turn_start):
@@ -162,6 +169,18 @@ class Agent:
             self.server_context = info.context_tokens
 
         return info
+
+    def _ensure_server_context(self) -> None:
+        """Learn the context window once and keep it for the session.
+
+        The window only changes when llama-server restarts, so probing /props on
+        every turn is wasted work. A ContextOverflow clears the cache so the next
+        turn re-probes, which recovers a window the restart shrank. A restart onto
+        a *larger* window raises nothing, so the extra room is used only after the
+        agent process itself restarts (or a fresh /props probe, e.g. the /model command).
+        """
+        if self.server_context is None:
+            self.server_info()
 
     # the turn
 
@@ -192,9 +211,8 @@ class Agent:
         yield TurnStarted(prompt=prompt)
 
         try:
-            # Every turn: the window decides how much room tool results get, and a
-            # restart with another profile may have changed it. Milliseconds on loopback.
-            self.server_info()
+            # The window sizes tool-result room; learn it once and reuse it.
+            self._ensure_server_context()
             yield from self._drive(started)
             settled = True
         except TurnCancelled:
@@ -206,6 +224,10 @@ class Agent:
             settled = True
             yield TurnCancelledEvent(partial_text=partial)
         except ManhattanError as exc:
+            # A restart may have shrunk the window; re-probe before the next turn.
+            if isinstance(exc, ContextOverflow):
+                self.server_context = None
+
             # The user message is rolled back too, so a retry starts clean.
             self.conversation.rollback(checkpoint)
             written = workspace.turn_writes if workspace is not None else []
@@ -266,7 +288,7 @@ class Agent:
                 # Preamble before a tool call has already been rendered.
                 yield AssistantFinished(text=result.text, finish_reason=result.finish_reason, round_index=round_index)
 
-            self.conversation.add_assistant(result.text or None, tool_calls=result.tool_calls)
+            self.conversation.add_assistant(result.text or None, tool_calls=result.tool_calls, reasoning=result.reasoning)
 
             for call in result.tool_calls:
                 self.cancellation.raise_if_cancelled()
@@ -282,6 +304,7 @@ class Agent:
     def _stream_round(self, specs: list[dict[str, Any]], *, allow_tools: bool) -> Generator[AgentEvent, None, RoundResult]:
         assembler = ToolCallAssembler()
         self._partial = []
+        reasoning: list[str] = []
         reasoning_chars = 0
         finish_reason: str | None = None
         prompt_tokens: int | None = None
@@ -302,12 +325,16 @@ class Agent:
 
         # The same output budget the context accounting reserves.
         max_tokens = self.context_stats().reserved_output
-        stream = self.transport.stream_chat(messages, specs if allow_tools else None, cancellation=self.cancellation, allow_tools=allow_tools, max_tokens=max_tokens)
+        # Withheld tools are still described: the template puts them at the top
+        # of the prompt, and dropping them would make the server reprocess the
+        # whole conversation instead of reusing its cache.
+        stream = self.transport.stream_chat(messages, specs, cancellation=self.cancellation, allow_tools=allow_tools, max_tokens=max_tokens)
 
         for delta in stream:
             self.cancellation.raise_if_cancelled()
 
             if delta.reasoning:
+                reasoning.append(delta.reasoning)
                 reasoning_chars += len(delta.reasoning)
                 yield AssistantThinking(chars=reasoning_chars)
 
@@ -319,6 +346,10 @@ class Agent:
 
             if delta.tool_call_deltas:
                 assembler.feed(delta.tool_call_deltas)
+                chars, active = assembler.progress()
+
+                if chars:
+                    yield AssistantWriting(chars=chars, tool=active)
 
             if delta.finish_reason:
                 finish_reason = delta.finish_reason
@@ -337,15 +368,21 @@ class Agent:
                 self._partial.append(tail)
                 yield AssistantToken(text=tail)
 
-            if guard.tripped:
+        text = "".join(self._partial).strip()
+
+        if guard is not None and guard.tripped:
+            if text:
                 yield AgentNotice("The model tried to call a tool after tools were switched off; that call was not run.")
+            else:
+                yield AgentNotice('The model tried to call a tool instead of answering. Send "continue" for more tool rounds; what it gathered stays in the conversation.')
 
         return RoundResult(
-            text="".join(self._partial).strip(),
+            text=text,
             tool_calls=assembler.build() if allow_tools else (),
             finish_reason=finish_reason,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
+            reasoning="".join(reasoning).strip() or None,
         )
 
     def _run_tool(self, call: ToolCall) -> Iterator[AgentEvent]:

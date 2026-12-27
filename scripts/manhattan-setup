@@ -1,5 +1,5 @@
 #!/bin/sh
-# Manhattan-AI setup: system packages (apt, dnf, pacman), Python environment,
+# Manhattan setup: system packages (apt, dnf, pacman), Python environment,
 # llama.cpp, a GGUF model, Grimoire, the systemd unit and command links.
 # Every step is idempotent and interrupted downloads resume.
 #
@@ -39,10 +39,15 @@ VENV="$ROOT/.venv"
 UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 UNIT_FILE="$UNIT_DIR/manhattan-ai@.service"
 BIN_DIR="$HOME/.local/bin"
-LINKED_TOOLS="ai-start ai-stop grimoire-start grimoire-stop knowledge-index manhattan-agent manhattan-setup"
+LINKED_TOOLS="ai-start ai-stop ai-restart ai-logs grimoire-start grimoire-stop knowledge-index manhattan-agent manhattan-setup"
 
 LOG_DIR="$ROOT/logs"
 LOG_FILE="$LOG_DIR/setup.log"
+
+# Mirrors pathguard.STATE_DIR: the knowledge index and other state live here.
+STATE_DIR="${MANHATTAN_STATE_DIR:-$HOME/.local/state/manhattan}"
+KNOWLEDGE_INDEX="$STATE_DIR/knowledge.db"
+BACKUP_PREFIX="manhattan-backup"
 
 HF_URL="https://huggingface.co"
 DEFAULT_MODEL="glm-4.7-flash"
@@ -70,12 +75,19 @@ SKIP_SERVICE=0
 usage() {
     cat <<'EOF'
 Usage: manhattan-setup [install] [options]
+       manhattan-setup update [options]
        manhattan-setup model <command> [arguments]
+       manhattan-setup backup [DEST]
+       manhattan-setup restore ARCHIVE.tar.gz
        manhattan-setup doctor
 
-Installs Manhattan-AI end to end: system packages, Python environment,
+Installs Manhattan end to end: system packages, Python environment,
 llama.cpp, a model, Grimoire, the systemd user service and command links.
 Safe to run again: finished steps are detected and skipped.
+
+update pulls the project, moves llama.cpp onto the pinned commit and rebuilds
+when it changed, refreshes the service and command links, then offers to
+restart a running server. It accepts --rebuild, --backend, --jobs and --dry-run.
 
 Install options:
   -y, --yes           Accept every default without asking.
@@ -99,6 +111,12 @@ Model commands:
   model files OWNER/REPO          List the GGUF files in a repository.
   model install SPEC [FILE]       Download a model and make it active.
   model use SPEC                  Serve a model that is already installed.
+  model remove SPEC               Delete an installed model (not the active one).
+
+backup writes projects/, config/ and the knowledge index to a .tar.gz.
+With no DEST it writes into backups/ under the project; DEST may be a
+directory or a file name. restore unpacks one, keeping the current copies
+beside the restored ones as .bak.<timestamp>. Both take -y and --dry-run.
 
 Set HF_TOKEN to download gated or private Hugging Face models.
 EOF
@@ -269,6 +287,13 @@ ask() {
         [Nn]*) return 1 ;;
         *) [ "$2" = "Y" ] ;;
     esac
+}
+
+
+
+# Single-quote one argument so it survives `eval "set -- ..."` intact.
+shquote() {
+    printf '%s' "$1" | sed "s/'/'\\\\''/g; s/^/'/; s/\$/'/"
 }
 
 
@@ -1647,7 +1672,7 @@ unit_contents() {
 
     cat <<EOF
 [Unit]
-Description=Manhattan-AI local model server (%i)
+Description=Manhattan local model server (%i)
 After=graphical-session.target
 
 [Service]
@@ -1832,7 +1857,7 @@ step_start() {
 
 
 show_plan() {
-    mh_title "Manhattan-AI" "Setup · local AI stack, end to end"
+    mh_title "Manhattan" "Setup · local AI stack, end to end"
     mh_blank
     mh_field "system" "$DISTRO_NAME"
     mh_field "cpu" "${CPU_NAME:-unknown} ($CPU_THREADS threads)"
@@ -1860,7 +1885,7 @@ show_summary() {
 
     mh_blank
     rule
-    printf '%s%s%s %sManhattan-AI is set up%s  %s%s%s\n' \
+    printf '%s%s%s %sManhattan is set up%s  %s%s%s\n' \
         "$MH_OK" "$MH_MARK_OK" "$MH_RESET" "$MH_TITLE" "$MH_RESET" \
         "$MH_LABEL" "$(clock "$_elapsed")" "$MH_RESET"
     rule
@@ -1868,11 +1893,20 @@ show_summary() {
     mh_field "model" "$(display_name "$(active_model_file)")"
     mh_field "profile" "$PROFILE"
     mh_blank
+    show_commands
+    mh_blank
+}
+
+
+
+show_commands() {
     mh_note "manhattan-agent            talk to the agent"
     mh_note "ai-start / ai-stop         control the model server"
-    mh_note "manhattan-setup model      install or switch models"
+    mh_note "ai-restart / ai-logs       restart or follow the server"
+    mh_note "manhattan-setup model      install, switch or remove models"
+    mh_note "manhattan-setup update     update the project and llama.cpp"
+    mh_note "manhattan-setup backup     archive projects, config and index"
     mh_note "manhattan-setup doctor     check the installation"
-    mh_blank
 }
 
 
@@ -1915,6 +1949,86 @@ cmd_install() {
     step_service
     step_start
     show_summary
+}
+
+
+
+# Pull the project, move llama.cpp onto the pinned commit and rebuild if it
+# changed, refresh the unit and command links, then offer to restart.
+cmd_update() {
+    SETUP_STARTED="$(date +%s)"
+    prepare "$@"
+
+    STEP_TOTAL=3
+
+    mh_title "Manhattan" "Update · project, llama.cpp, commands"
+    mh_blank
+
+    section "project"
+
+    if [ ! -d "$ROOT/.git" ]; then
+        mh_note "Not a git checkout; skipping the project pull."
+    elif [ -n "$(git -C "$ROOT" status --porcelain 2>/dev/null)" ]; then
+        mh_warn "The project has local changes; not pulling."
+        mh_note "Commit or stash them, then rerun: manhattan-setup update"
+    elif [ "$DRY_RUN" = 1 ]; then
+        mh_note "would run: git pull --ff-only"
+    else
+        _before="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo '?')"
+
+        if run_task "Pulling the latest project" git -C "$ROOT" pull --ff-only --quiet; then
+            _after="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo '?')"
+
+            if [ "$_before" = "$_after" ]; then
+                mh_ok "Already up to date ($_after)."
+            else
+                mh_ok "Updated $_before to $_after."
+            fi
+        else
+            mh_warn "Could not fast-forward; resolve it by hand, then rerun."
+        fi
+    fi
+
+    step_llama
+    step_service
+    update_restart
+
+    mh_blank
+    rule
+    mh_ok "Update complete."
+    rule
+    mh_blank
+    show_commands
+    mh_blank
+}
+
+
+
+# Offer to restart a running server onto the freshly built binary.
+update_restart() {
+    systemd_user_available || return 0
+
+    if ! unit_points_here; then
+        mh_note "The systemd unit serves another copy; not restarting."
+        return 0
+    fi
+
+    _running="$(systemctl --user list-units 'manhattan-ai@*' --state=active --no-legend 2>/dev/null |
+        awk '{ print $1 }' | head -n 1)"
+
+    [ -n "$_running" ] || return 0
+
+    if ask "Restart $_running onto the updated build" Y; then
+        _profile="${_running#manhattan-ai@}"
+        _profile="${_profile%.service}"
+
+        if [ "$DRY_RUN" = 1 ]; then
+            mh_note "would restart $_running"
+        else
+            systemctl --user stop "$_running"
+            "$ROOT/scripts/ai-start" "$_profile" || true
+        fi
+    fi
 }
 
 
@@ -2026,8 +2140,31 @@ cmd_model() {
             use_model "$1"
             restart_if_running
             ;;
+        remove | rm)
+            [ $# -ge 1 ] || die "Usage: manhattan-setup model remove SPEC"
+            remove_model "$1"
+            ;;
         *)
-            die "Unknown model command: $_action" "Commands: list, search, files, install, use"
+            die "Unknown model command: $_action" "Commands: list, search, files, install, use, remove"
+            ;;
+    esac
+}
+
+
+
+# Echo the models/ path a spec resolves to: a preset name, an absolute path,
+# a models/ path, or a bare file name found under models/. Empty when unknown.
+locate_installed_model() {
+    if catalog_lookup "$1"; then
+        printf 'models/%s/%s' "$M_DIR" "$M_FILE"
+        return 0
+    fi
+
+    case "$1" in
+        /* | models/*) printf '%s' "$1" ;;
+        *)
+            _found="$(find "$ROOT/models" -name "$1" -o -name "$1.gguf" 2>/dev/null | head -n 1)"
+            printf '%s' "${_found#"$ROOT"/}"
             ;;
     esac
 }
@@ -2035,24 +2172,74 @@ cmd_model() {
 
 
 use_model() {
-    if catalog_lookup "$1"; then
-        _relative="models/$M_DIR/$M_FILE"
-    else
-        case "$1" in
-            /*) _relative="$1" ;;
-            models/*) _relative="$1" ;;
-            *)
-                _relative="$(find "$ROOT/models" -name "$1" -o -name "$1.gguf" 2>/dev/null | head -n 1)"
-                _relative="${_relative#"$ROOT"/}"
-                ;;
-        esac
-    fi
+    _relative="$(locate_installed_model "$1")"
 
     [ -n "$_relative" ] && [ -f "$(absolute_model_path "$_relative")" ] ||
         die "Model not installed: $1" "Install it with: manhattan-setup model install $1"
 
     SERVER_CHANGED=0
     set_active_model "$_relative"
+}
+
+
+
+remove_model() {
+    _relative="$(locate_installed_model "$1")"
+    _absolute="$(absolute_model_path "$_relative")"
+
+    [ -n "$_relative" ] && [ -f "$_absolute" ] ||
+        die "Model not installed: $1" "See what is installed with: manhattan-setup model list"
+
+    if [ "$_relative" = "$(active_model_file)" ]; then
+        die "$1 is the active model." "Switch first: manhattan-setup model use <other>, then remove it."
+    fi
+
+    # A multi-part model is several shards beside the first in the same directory.
+    _dir="$(dirname "$_absolute")"
+    _base="$(basename "$_absolute")"
+    _shards="$_absolute"
+
+    case "$_base" in
+        *-00001-of-*.gguf)
+            _group="${_base%-00001-of-*}"
+            _shards="$(find "$_dir" -maxdepth 1 -name "$_group-*-of-*.gguf" 2>/dev/null | sort)"
+            ;;
+    esac
+
+    _total=0
+
+    for _shard in $_shards; do
+        _total=$((_total + $(file_size "$_shard" 2>/dev/null || echo 0)))
+    done
+
+    mh_title "Remove model" "$(display_name "$_relative")"
+    mh_field "path" "$_relative"
+    mh_field "frees" "$(human "$_total")"
+    mh_blank
+
+    # Destructive: interactive defaults to no, -y forces the delete.
+    if [ "$ASSUME_YES" != 1 ] && ! ask "Delete this model" N; then
+        mh_note "Left in place."
+        return 0
+    fi
+
+    if [ "$DRY_RUN" = 1 ]; then
+        for _shard in $_shards; do
+            mh_note "would delete ${_shard#"$ROOT"/}"
+        done
+        return 0
+    fi
+
+    for _shard in $_shards; do
+        rm -f "$_shard"
+    done
+
+    # Drop the models/<dir> container when nothing is left in it.
+    case "$_dir" in
+        "$ROOT"/models/*) rmdir "$_dir" 2>/dev/null || true ;;
+    esac
+
+    mh_ok "Removed $(display_name "$_relative"), freed $(human "$_total")."
 }
 
 
@@ -2108,7 +2295,7 @@ cmd_doctor() {
     detect_hardware
     DOCTOR_FAILURES=0
 
-    mh_title "Manhattan-AI" "Installation check"
+    mh_title "Manhattan" "Installation check"
     mh_blank
     mh_field "system" "$DISTRO_NAME (${FAMILY:-unsupported})"
     mh_field "gpu" "$GPU_NAMES"
@@ -2184,6 +2371,157 @@ cmd_doctor() {
 
 
 # ---------------------------------------------------------------------------
+# backup and restore
+# ---------------------------------------------------------------------------
+
+
+
+# Resolve where `backup` writes: a file path, a directory, or the default.
+backup_destination() {
+    _stamp="$(date +%Y%m%d-%H%M%S)"
+
+    if [ -z "$1" ]; then
+        printf '%s/backups/%s-%s.tar.gz' "$ROOT" "$BACKUP_PREFIX" "$_stamp"
+    elif [ -d "$1" ]; then
+        printf '%s/%s-%s.tar.gz' "${1%/}" "$BACKUP_PREFIX" "$_stamp"
+    else
+        printf '%s' "$1"
+    fi
+}
+
+
+
+cmd_backup() {
+    mkdir -p "$LOG_DIR"
+    : >>"$LOG_FILE"
+
+    _dest="$(backup_destination "${1:-}")"
+
+    mh_title "Backup" "projects, config and the knowledge index"
+    mh_blank
+
+    _members=""
+    [ -d "$ROOT/projects" ] && _members="$_members projects"
+    [ -d "$ROOT/config" ] && _members="$_members config"
+
+    if [ -z "$_members" ] && [ ! -f "$KNOWLEDGE_INDEX" ]; then
+        die "Nothing to back up." "No projects/, config/ or knowledge index found."
+    fi
+
+    mh_field "archive" "$_dest"
+    [ -n "$_members" ] && mh_field "includes" "$(printf '%s' "$_members" | sed 's/^ //; s/ /, /g')"
+    [ -f "$KNOWLEDGE_INDEX" ] && mh_field "index" "knowledge.db ($(human "$(file_size "$KNOWLEDGE_INDEX")"))"
+    mh_blank
+
+    if [ "$DRY_RUN" = 1 ]; then
+        mh_note "would write $_dest"
+        return 0
+    fi
+
+    mkdir -p "$(dirname "$_dest")"
+
+    # Two -C options let tar store clean relative paths from the project root
+    # and from the state directory in one archive.
+    # shellcheck disable=SC2086
+    set -- -C "$ROOT" $_members
+
+    if [ -f "$KNOWLEDGE_INDEX" ]; then
+        set -- "$@" -C "$(dirname "$KNOWLEDGE_INDEX")" knowledge.db
+    fi
+
+    if run_task "Writing the archive" tar -czf "$_dest" "$@"; then
+        mh_ok "Backed up to $_dest ($(human "$(file_size "$_dest")"))."
+        mh_note "Restore with: manhattan-setup restore $_dest"
+    else
+        die "The archive could not be written."
+    fi
+}
+
+
+
+# restore_dir <source> <target> <stamp>  -- keep the current copy as .bak.<stamp>
+restore_dir() {
+    if [ -e "$2" ]; then
+        mv "$2" "$2.bak.$3"
+        cp -a "$1" "$2"
+        mh_ok "Restored $(basename "$2")/ (previous kept as $(basename "$2").bak.$3)."
+    else
+        cp -a "$1" "$2"
+        mh_ok "Restored $(basename "$2")/."
+    fi
+}
+
+
+
+cmd_restore() {
+    mkdir -p "$LOG_DIR"
+    : >>"$LOG_FILE"
+
+    _archive="${1:-}"
+    [ -n "$_archive" ] || die "Usage: manhattan-setup restore ARCHIVE.tar.gz"
+    [ -f "$_archive" ] || die "Not a file: $_archive"
+
+    mh_title "Restore" "$_archive"
+    mh_blank
+
+    _tmp="$LOG_DIR/.restore-tmp"
+    rm -rf "$_tmp"
+    mkdir -p "$_tmp"
+
+    if ! tar -xzf "$_archive" -C "$_tmp" 2>>"$LOG_FILE"; then
+        rm -rf "$_tmp"
+        die "Could not read the archive." "It may be corrupt or not a Manhattan backup."
+    fi
+
+    _has_projects=0; [ -d "$_tmp/projects" ] && _has_projects=1
+    _has_config=0; [ -d "$_tmp/config" ] && _has_config=1
+    _has_index=0; [ -f "$_tmp/knowledge.db" ] && _has_index=1
+
+    if [ "$_has_projects" = 0 ] && [ "$_has_config" = 0 ] && [ "$_has_index" = 0 ]; then
+        rm -rf "$_tmp"
+        die "This archive holds none of projects/, config/ or knowledge.db."
+    fi
+
+    [ "$_has_projects" = 1 ] && mh_field "projects" "restore"
+    [ "$_has_config" = 1 ] && mh_field "config" "restore"
+    [ "$_has_index" = 1 ] && mh_field "index" "restore knowledge.db"
+    mh_blank
+    mh_warn "This replaces the current projects/, config/ and knowledge index."
+    mh_note "The current copies are kept beside them as .bak.<timestamp>."
+    mh_blank
+
+    if [ "$DRY_RUN" = 1 ]; then
+        rm -rf "$_tmp"
+        mh_note "Dry run: nothing changed."
+        return 0
+    fi
+
+    if [ "$ASSUME_YES" != 1 ] && ! ask "Restore now" N; then
+        rm -rf "$_tmp"
+        mh_note "Nothing restored."
+        return 0
+    fi
+
+    _stamp="$(date +%Y%m%d-%H%M%S)"
+
+    [ "$_has_projects" = 1 ] && restore_dir "$_tmp/projects" "$ROOT/projects" "$_stamp"
+    [ "$_has_config" = 1 ] && restore_dir "$_tmp/config" "$ROOT/config" "$_stamp"
+
+    if [ "$_has_index" = 1 ]; then
+        mkdir -p "$STATE_DIR"
+        [ -f "$KNOWLEDGE_INDEX" ] && mv "$KNOWLEDGE_INDEX" "$KNOWLEDGE_INDEX.bak.$_stamp"
+        cp "$_tmp/knowledge.db" "$KNOWLEDGE_INDEX"
+        mh_ok "Restored the knowledge index."
+    fi
+
+    rm -rf "$_tmp"
+    mh_blank
+    mh_ok "Restore complete."
+}
+
+
+
+# ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
 
@@ -2206,7 +2544,7 @@ case "${1:-}" in
                     usage
                     exit 0
                     ;;
-                *) _args="$_args $(printf '%s' "$_arg" | sed "s/'/'\\\\''/g; s/^/'/; s/\$/'/")" ;;
+                *) _args="$_args $(shquote "$_arg")" ;;
             esac
         done
 
@@ -2217,6 +2555,37 @@ case "${1:-}" in
     doctor)
         shift
         cmd_doctor
+        exit $?
+        ;;
+    update)
+        shift
+        COMMAND=update
+        ;;
+    backup | restore)
+        _command="$1"
+        shift
+        _args=""
+
+        for _arg in "$@"; do
+            case "$_arg" in
+                -y | --yes) ASSUME_YES=1 ;;
+                --dry-run) DRY_RUN=1 ;;
+                -h | --help)
+                    usage
+                    exit 0
+                    ;;
+                *) _args="$_args $(shquote "$_arg")" ;;
+            esac
+        done
+
+        eval "set -- $_args"
+
+        if [ "$_command" = backup ]; then
+            cmd_backup "${1:-}"
+        else
+            cmd_restore "${1:-}"
+        fi
+
         exit $?
         ;;
 esac
@@ -2277,4 +2646,7 @@ while [ $# -gt 0 ]; do
     shift
 done
 
-[ "$COMMAND" = install ] && cmd_install
+case "$COMMAND" in
+    install) cmd_install ;;
+    update) cmd_update ;;
+esac

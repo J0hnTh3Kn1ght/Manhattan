@@ -26,6 +26,17 @@ class AssistantThinking:
     chars: int
 
 @dataclass(frozen=True)
+class AssistantWriting:
+    """The model is emitting a tool call's arguments, such as a file to write.
+
+    Only the running total of argument characters is carried, so a long
+    whole-file write shows progress instead of a frozen spinner.
+    """
+
+    chars: int
+    tool: str | None = None
+
+@dataclass(frozen=True)
 class AssistantToken:
     text: str
 
@@ -96,6 +107,7 @@ AgentEvent = Union[
     TurnStarted,
     AssistantStarted,
     AssistantThinking,
+    AssistantWriting,
     AssistantToken,
     AssistantFinished,
     ToolStarted,
@@ -115,6 +127,7 @@ __all__ = [
     "AssistantStarted",
     "AssistantThinking",
     "AssistantToken",
+    "AssistantWriting",
     "ToolFailed",
     "ToolFinished",
     "ToolStarted",

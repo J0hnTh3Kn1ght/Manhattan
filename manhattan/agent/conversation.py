@@ -65,6 +65,9 @@ class Message:
     interrupted: bool = False
     #: A tool result trimmed to free context: the model is sent a stub, the transcript keeps the text.
     elided: bool = False
+    #: Thinking that led to a tool call. Sent back so the model keeps its plan
+    #: across rounds, as its chat template expects; never shown or saved.
+    reasoning: str | None = None
 
     @property
     def sent_content(self) -> str | None:
@@ -75,7 +78,7 @@ class Message:
 
     def estimated_tokens(self, chars_per_token: float) -> int:
         # The chat template wraps every message in role and separator tokens.
-        total = 4 + estimate_tokens(self.sent_content, chars_per_token)
+        total = 4 + estimate_tokens(self.sent_content, chars_per_token) + estimate_tokens(self.reasoning, chars_per_token)
 
         for call in self.tool_calls:
             total += estimate_tokens(call.name, chars_per_token) + estimate_tokens(call.arguments, chars_per_token)
@@ -90,6 +93,9 @@ class Message:
 
         if self.tool_calls:
             payload["tool_calls"] = [call.to_wire() for call in self.tool_calls]
+
+        if self.reasoning:
+            payload["reasoning_content"] = self.reasoning
 
         if self.tool_call_id is not None:
             payload["tool_call_id"] = self.tool_call_id
@@ -184,8 +190,8 @@ class Conversation:
         self._messages.append(message)
         return message
 
-    def add_assistant(self, content: str | None, *, tool_calls: Iterable[ToolCall] = (), interrupted: bool = False) -> Message:
-        message = Message(role="assistant", content=content, tool_calls=tuple(tool_calls), interrupted=interrupted)
+    def add_assistant(self, content: str | None, *, tool_calls: Iterable[ToolCall] = (), interrupted: bool = False, reasoning: str | None = None) -> Message:
+        message = Message(role="assistant", content=content, tool_calls=tuple(tool_calls), interrupted=interrupted, reasoning=reasoning)
         self._messages.append(message)
         return message
 
@@ -203,6 +209,14 @@ class Conversation:
         self.last_prompt_tokens = None
         self._measured = None
 
+    def restore(self, messages: Iterable[Message]) -> int:
+        """Replace the conversation with loaded messages, keeping the pinned system prompt; returns the restored count."""
+        restored = list(messages)
+        self._messages = [Message(role="system", content=self._system_prompt), *restored]
+        self.last_prompt_tokens = None
+        self._measured = None
+        return len(restored)
+
     def elide_oldest_tool_result(self, before: int) -> bool:
         """Trim the oldest tool result among the first ``before`` messages; False when none is left.
 
@@ -218,6 +232,25 @@ class Conversation:
 
         return False
 
+    def drop_reasoning(self, before: int) -> int:
+        """Forget the thinking kept among the first ``before`` messages; returns how many lost it.
+
+        Only the turn that produced it needs the plan. Like eliding, this changes
+        what will be sent, so the estimate stands in until the next measurement.
+        """
+        dropped = 0
+
+        for message in self._messages[:before]:
+            if message.reasoning:
+                message.reasoning = None
+                dropped += 1
+
+        if dropped:
+            self.last_prompt_tokens = None
+            self._measured = None
+
+        return dropped
+
     def record_prompt_tokens(self, tokens: int) -> None:
         """The server's count for the conversation as it stands now, before the reply."""
         self.last_prompt_tokens = tokens
@@ -231,6 +264,25 @@ class Conversation:
     def rollback(self, mark: int) -> None:
         if 0 <= mark < len(self._messages):
             del self._messages[mark:]
+
+    def last_user_content(self) -> str | None:
+        """The text of the most recent user message, for /retry."""
+        for message in reversed(self._messages):
+            if message.role == "user":
+                return message.content
+
+        return None
+
+    def drop_last_exchange(self) -> bool:
+        """Remove the most recent user message and everything after it; False when there is none."""
+        for index in range(len(self._messages) - 1, -1, -1):
+            if self._messages[index].role == "user":
+                del self._messages[index:]
+                self.last_prompt_tokens = None
+                self._measured = None
+                return True
+
+        return False
 
     def drop_dangling_tool_calls(self) -> int:
         """Remove assistant tool calls whose results are missing; returns how many."""
@@ -328,3 +380,39 @@ class Conversation:
             entries.append(entry)
 
         return entries
+
+
+
+
+def messages_from_transcript(entries: Iterable[dict[str, Any]]) -> list[Message]:
+    """Rebuild messages from a saved transcript; entries that are malformed or carry an unknown role are skipped.
+
+    The inverse of ``Conversation.transcript``. Reasoning and tool names are not
+    persisted, so they come back empty; a loaded turn keeps its text and call ids.
+    """
+    messages: list[Message] = []
+
+    for entry in entries:
+        if not isinstance(entry, dict) or entry.get("role") not in ("user", "assistant", "tool"):
+            continue
+
+        calls = [
+            ToolCall(id=call["id"], name=call["name"], arguments=call.get("arguments", ""))
+            for call in entry.get("tool_calls") or ()
+            if isinstance(call, dict) and "id" in call and "name" in call
+        ]
+
+        created = entry.get("created")
+
+        messages.append(
+            Message(
+                role=entry["role"],
+                content=entry.get("content"),
+                tool_calls=tuple(calls),
+                tool_call_id=entry.get("tool_call_id"),
+                created=created if isinstance(created, (int, float)) else time(),
+                interrupted=bool(entry.get("interrupted", False)),
+            )
+        )
+
+    return messages

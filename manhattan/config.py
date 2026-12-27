@@ -34,9 +34,37 @@ class ConfigError(ValueError):
 
 
 
+def _server_endpoint() -> str:
+    """Where manhattan-server listens: SERVER_HOST and SERVER_PORT from config/profiles.conf.
+
+    The server's own settings are the one place to change its address; the
+    loopback check still applies when the configuration is loaded.
+    """
+    settings = {"SERVER_HOST": "127.0.0.1", "SERVER_PORT": "8080"}
+
+    try:
+        lines = (PROJECT_ROOT / "config" / "profiles.conf").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        lines = []
+
+    for line in lines:
+        key, separator, value = line.partition("=")
+
+        if separator and key.strip() in settings:
+            settings[key.strip()] = value.strip().strip("\"'")
+
+    host = settings["SERVER_HOST"]
+    host = f"[{host}]" if ":" in host else host
+
+    return f"http://{host}:{settings['SERVER_PORT']}"
+
+
+
+
+
 @dataclass
 class ModelConfig:
-    endpoint: str = "http://127.0.0.1:8080"
+    endpoint: str = field(default_factory=_server_endpoint)
     name: str = "local"
     # Shown only while the server is offline; manhattan-setup writes the real name.
     display_name: str = "local model"
@@ -231,7 +259,7 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("model.chars_per_token", _bounded(float, 1.0, 10.0), "Characters per token for context estimates (tokenizer-dependent)."),
     Setting("model.tool_call_marker", _text, "Text that opens a tool call in this model's output."),
     Setting("model.context_tokens", _bounded(int, 512, 1_048_576), "Context window assumed while llama-server does not report one."),
-    Setting("agent.max_tool_rounds", _bounded(int, 0, 12), "Maximum tool rounds per turn."),
+    Setting("agent.max_tool_rounds", _bounded(int, 0, 50), "Maximum tool rounds per turn."),
     Setting("agent.search_limit", _bounded(int, 1, MAX_LIMIT), "Default knowledge_search result limit."),
     Setting("agent.read_chars", _bounded(int, MIN_TOOL_READ_CHARS, MAX_TOOL_READ_CHARS), "Default knowledge_read size."),
     Setting("ui.markdown", _as_bool, "Render assistant Markdown."),
@@ -476,7 +504,7 @@ def dump_toml(config: Config, baseline: Config | None = None) -> str:
     manhattan-setup writes there when the model changes.
     """
     lines: list[str] = [
-        "# Manhattan-AI agent configuration.",
+        "# Manhattan agent configuration.",
         "# Written by /config save. Local-only settings; the model endpoint",
         "# must remain a loopback address.",
         "",

@@ -1,0 +1,92 @@
+#!/bin/sh
+# Follow the local Manhattan model server logs (the systemd journal).
+set -eu
+
+SELF="$0"
+
+if command -v readlink >/dev/null 2>&1; then
+    SELF="$(readlink -f -- "$0" 2>/dev/null || printf '%s' "$0")"
+fi
+
+ROOT="$(CDPATH='' cd -- "$(dirname -- "$SELF")/.." && pwd)"
+
+. "$ROOT/scripts/lib/manhattan-ui.sh"
+
+CONFIG="$ROOT/config/profiles.conf"
+
+
+
+usage() {
+    printf 'Usage: ai-logs [standard|safe|performance] [-n LINES] [--no-follow]\n\n'
+    printf '  -n, --lines N   show the last N lines (default 200)\n'
+    printf '  --no-follow     print and exit instead of streaming\n\n'
+    printf 'Without a profile, ACTIVE_PROFILE in config/profiles.conf is used.\n'
+}
+
+
+
+FOLLOW=1
+LINES=200
+PROFILE=""
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -h | --help)
+            usage
+            exit 0
+            ;;
+        -f | --follow)
+            FOLLOW=1
+            ;;
+        --no-follow)
+            FOLLOW=0
+            ;;
+        -n | --lines)
+            shift
+            [ $# -ge 1 ] || { mh_fail "-n needs a number."; exit 1; }
+            LINES="$1"
+            ;;
+        standard | safe | performance)
+            PROFILE="$1"
+            ;;
+        *)
+            mh_fail "Unknown argument: $1"
+            mh_blank
+            usage
+            exit 1
+            ;;
+    esac
+    shift
+done
+
+case "$LINES" in
+    '' | *[!0-9]*)
+        mh_fail "Line count must be a number: $LINES"
+        exit 1
+        ;;
+esac
+
+if [ -z "$PROFILE" ] && [ -f "$CONFIG" ]; then
+    # shellcheck disable=SC1090
+    . "$CONFIG"
+    PROFILE="${ACTIVE_PROFILE:-standard}"
+fi
+
+PROFILE="${PROFILE:-standard}"
+SERVICE="manhattan-ai@${PROFILE}.service"
+
+if ! systemctl --user cat manhattan-ai@.service >/dev/null 2>&1; then
+    mh_fail "The manhattan-ai@.service unit is not installed."
+    mh_note "Expected at ~/.config/systemd/user/manhattan-ai@.service"
+    exit 1
+fi
+
+mh_title "Manhattan" "Model server logs"
+mh_field "profile" "$PROFILE"
+mh_blank
+
+if [ "$FOLLOW" -eq 1 ]; then
+    exec journalctl --user -u "$SERVICE" -n "$LINES" -f
+fi
+
+exec journalctl --user -u "$SERVICE" -n "$LINES" --no-pager

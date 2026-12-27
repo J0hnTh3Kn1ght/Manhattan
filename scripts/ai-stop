@@ -1,5 +1,5 @@
 #!/bin/sh
-# Stop the local Manhattan-AI model server.
+# Stop the local Manhattan model server.
 set -eu
 
 SELF="$0"
@@ -18,7 +18,7 @@ PROFILES="standard safe performance"
 
 usage() {
     printf 'Usage: ai-stop [standard|safe|performance]\n\n'
-    printf 'With no argument, every Manhattan-AI profile is stopped.\n'
+    printf 'With no argument, every Manhattan profile is stopped.\n'
 }
 
 
@@ -40,7 +40,7 @@ case "${1:-}" in
         ;;
 esac
 
-mh_title "Manhattan-AI" "Local model server"
+mh_title "Manhattan" "Local model server"
 
 stopped=""
 failed=""

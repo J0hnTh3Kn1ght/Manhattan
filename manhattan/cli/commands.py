@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from difflib import get_close_matches
 from functools import cache
+from pathlib import Path
 from shlex import split
 from dataclasses import dataclass, field, fields
 from typing import TYPE_CHECKING, Callable, Iterator, Sequence
@@ -14,6 +15,7 @@ from ..agent.conversation import Message
 from ..config import FROZEN_KEYS, SETTINGS, SETTINGS_BY_KEY, USER_CONFIG_FILE, Config, ConfigError, apply_setting, config_sections, dump_toml, get_setting, load_config, load_files
 from ..security import FORBIDDEN_TOOLS
 from .hardware import detail_rows
+from .history import SessionStore
 
 if TYPE_CHECKING:
     from .app import ManhattanApp
@@ -235,6 +237,14 @@ def _handle_help(context: CommandContext) -> CommandResult:
 
 
 
+def _handle_cmd(context: CommandContext) -> CommandResult:
+    # The raw remainder, not " ".join(argv): shlex-split tokens rejoined would drop
+    # the operator's own quoting and whitespace before the shell re-reads the line.
+    context.app.run_os_cmd(context.raw)
+    return CONTINUE
+
+
+
 def _handle_clear(context: CommandContext) -> CommandResult:
     context.agent.clear()
 
@@ -290,7 +300,6 @@ def _handle_reset(context: CommandContext) -> CommandResult:
         context.app.rebuild_tools()
         context.app.reload_styles()
         context.app.on_config_changed()
-        # Reloaded from disk, so nothing set this session remains to be saved.
         context.app.session_settings.clear()
 
     context.agent.clear()
@@ -321,6 +330,60 @@ def _message_preview(message: Message, width: int = 68) -> str:
 
 
 
+def _session_preview(path: Path, width: int = 60) -> str:
+    """Message count and the first user line of a saved session, for the /history load list."""
+    try:
+        messages = SessionStore.read_messages(path)
+    except (OSError, ValueError):
+        return "[unreadable]"
+
+    first = next((m.get("content") for m in messages if isinstance(m, dict) and m.get("role") == "user" and m.get("content")), "")
+    snippet = " ".join((first or "").split())[:width]
+
+    return f"{len(messages)} messages · {snippet}" if snippet else f"{len(messages)} messages"
+
+
+
+def _history_load(context: CommandContext, argv: list[str]) -> CommandResult:
+    ui = context.ui
+    saved = context.app.sessions.saved_sessions()
+
+    if not saved:
+        ui.dim("No saved sessions found. Enable persistence with `/config set history.persist_session true`.")
+        return CONTINUE
+
+    if not argv:
+        rows = [(f"{index:>3}  {path.stem}", _session_preview(path)) for index, path in enumerate(saved, start=1)]
+        ui.print_section(f"Saved sessions ({len(saved)})", rows)
+        ui.dim("  /history load <n|last> restores one into this session.")
+        return CONTINUE
+
+    target = argv[0]
+
+    if target == "last":
+        chosen = saved[-1]
+    else:
+        try:
+            index = int(target)
+        except ValueError:
+            ui.error(f"Not a session number: {target}")
+            return CONTINUE
+
+        if not 1 <= index <= len(saved):
+            ui.error(f"Session {index} does not exist (1-{len(saved)}).")
+            return CONTINUE
+
+        chosen = saved[index - 1]
+
+    restored = context.app.load_session(chosen)
+
+    if restored is not None:
+        ui.dim(f"Loaded {restored} messages from {chosen.name}; the previous conversation was replaced.")
+
+    return CONTINUE
+
+
+
 def _handle_history(context: CommandContext) -> CommandResult:
     ui = context.ui
     agent = context.agent
@@ -340,6 +403,9 @@ def _handle_history(context: CommandContext) -> CommandResult:
             ui.dim("Nothing to save yet.")
 
         return CONTINUE
+
+    if argv and argv[0] == "load":
+        return _history_load(context, argv[1:])
 
     messages = agent.conversation.visible_messages()
 
@@ -379,6 +445,30 @@ def _handle_history(context: CommandContext) -> CommandResult:
 
     ui.print_section(f"Session history ({len(messages)} messages)", rows)
     ui.dim("  /history <n> shows one message in full.")
+    return CONTINUE
+
+
+
+def _handle_retry(context: CommandContext) -> CommandResult:
+    conversation = context.agent.conversation
+    content = conversation.last_user_content()
+
+    if content is None:
+        context.ui.dim("Nothing to retry yet.")
+        return CONTINUE
+
+    conversation.drop_last_exchange()
+    context.app.run_turn(content)
+    return CONTINUE
+
+
+
+def _handle_undo(context: CommandContext) -> CommandResult:
+    if context.agent.conversation.drop_last_exchange():
+        context.ui.dim("Removed the last exchange.")
+    else:
+        context.ui.dim("Nothing to undo.")
+
     return CONTINUE
 
 
@@ -727,11 +817,14 @@ def build_registry() -> CommandRegistry:
     )
     registry.register(Command(name="clear", summary="Clear the conversation, keeping settings.", handler=_handle_clear, aliases=("new",), usage="/clear"))
     registry.register(Command(name="reset", summary="Reset the session and reload configuration from disk.", handler=_handle_reset, usage="/reset"))
+    registry.register(Command(name="cmd", summary="Run a shell command on the host system.", handler=_handle_cmd, usage="/cmd <command>"))
     registry.register(
         Command(
-            name="history", summary="Inspect the conversation in this session.", handler=_handle_history, usage="/history [n|save]", completer=_first_argument("save")
+            name="history", summary="Inspect the conversation in this session.", handler=_handle_history, usage="/history [n | save | load [n|last]]", completer=_first_argument("save", "load")
         )
     )
+    registry.register(Command(name="retry", summary="Regenerate the response to your last message.", handler=_handle_retry, aliases=("regen",), usage="/retry"))
+    registry.register(Command(name="undo", summary="Remove the last message and its response.", handler=_handle_undo, usage="/undo"))
     registry.register(Command(name="model", summary="Show model and sampling parameters.", handler=_handle_model, usage="/model"))
     registry.register(Command(name="context", summary="Show context window usage.", handler=_handle_context, usage="/context"))
     registry.register(Command(name="tools", summary="List the authorized tools.", handler=_handle_tools, usage="/tools"))

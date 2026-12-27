@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from .config import MAX_EDITS_PER_CALL
 from .errors import WorkspaceError, WorkspaceRefused, WriteDenied
 from .workspace import Workspace
 
@@ -63,6 +64,46 @@ WORKSPACE_TOOLS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "workspace_edit",
+            "description": (
+                "Make targeted edits to an existing file in one of the "
+                "operator's projects, replacing exact snippets instead of "
+                "rewriting the whole file. Prefer this over workspace_write "
+                "for small changes: it is far cheaper. Read the file first, "
+                "then give each edit as the exact existing text (old_text) "
+                "and its replacement (new_text). Each old_text must appear "
+                "exactly once; add surrounding lines to make it unique. The "
+                "operator reviews the resulting diff and must approve it."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "project": {"type": "string", "description": "Project name."},
+                    "path": {"type": "string", "description": "File path relative to the project root. The file must already exist."},
+                    "edits": {
+                        "type": "array",
+                        "description": "Edits applied in order; each replaces the first exact match of old_text with new_text.",
+                        "minItems": 1,
+                        "maxItems": MAX_EDITS_PER_CALL,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "old_text": {"type": "string", "description": "Exact text to replace, copied from the file. Must occur exactly once."},
+                                "new_text": {"type": "string", "description": "Replacement text. An empty string deletes old_text."},
+                            },
+                            "required": ["old_text", "new_text"],
+                            "additionalProperties": False,
+                        },
+                    },
+                },
+                "required": ["project", "path", "edits"],
+                "additionalProperties": False,
+            },
+        },
+    },
 ]
 
 
@@ -85,6 +126,9 @@ class WorkspaceToolDispatcher:
 
             if name == "workspace_write":
                 return self._write(arguments)
+
+            if name == "workspace_edit":
+                return self._edit(arguments)
 
             return {"error": f"Unknown tool: {name}"}
 
@@ -119,6 +163,15 @@ class WorkspaceToolDispatcher:
 
         result = self.workspace.write(arguments.get("project"), arguments.get("path"), content)
 
+        return self._result_payload(result)
+
+    def _edit(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        result = self.workspace.edit(arguments.get("project"), arguments.get("path"), arguments.get("edits"))
+
+        return self._result_payload(result)
+
+    @staticmethod
+    def _result_payload(result: Any) -> dict[str, Any]:
         return {
             "project": result.project,
             "path": result.path,

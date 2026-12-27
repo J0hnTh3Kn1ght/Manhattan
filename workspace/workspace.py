@@ -10,6 +10,7 @@ no one reviews; other code the operator may run is covered by the diff.
 
 from __future__ import annotations
 
+from collections import deque
 from os import fchmod, fdopen, fsync, replace, umask
 from stat import S_IMODE
 from tempfile import mkstemp
@@ -26,6 +27,7 @@ from .config import (
     FORBIDDEN_DIRS,
     FORBIDDEN_NAMES,
     FORBIDDEN_SUFFIXES,
+    MAX_EDITS_PER_CALL,
     MAX_LIST_ENTRIES,
     MAX_READ_BYTES,
     MAX_WRITE_BYTES,
@@ -98,6 +100,47 @@ def _check_writable_name(relative: Path) -> None:
 
 
 
+def _apply_edits(original: str, edits: Any) -> str:
+    """Apply anchor edits in order, each replacing one unique snippet.
+
+    Validated against ``original`` before anything is proposed, so a malformed
+    or non-matching edit fails as a tool error and never reaches approval.
+    """
+    if not isinstance(edits, (list, tuple)) or not edits:
+        raise WorkspaceRefused("Provide a non-empty list of edits, each with old_text and new_text.")
+
+    if len(edits) > MAX_EDITS_PER_CALL:
+        raise WorkspaceRefused(f"Too many edits in one call ({len(edits)}); the maximum is {MAX_EDITS_PER_CALL}.")
+
+    text = original
+
+    for position, edit in enumerate(edits, start=1):
+        if not isinstance(edit, dict):
+            raise WorkspaceRefused(f"Edit {position} is not an object with old_text and new_text.")
+
+        old = edit.get("old_text")
+        new = edit.get("new_text")
+
+        if not isinstance(old, str) or not isinstance(new, str):
+            raise WorkspaceRefused(f"Edit {position} needs string old_text and new_text.")
+
+        if not old:
+            raise WorkspaceRefused(f"Edit {position} has an empty old_text; give the exact text to replace.")
+
+        count = text.count(old)
+
+        if count == 0:
+            raise WorkspaceRefused(f"Edit {position} did not match: its old_text is not in the file. Read the file again and copy the text exactly.")
+
+        if count > 1:
+            raise WorkspaceRefused(f"Edit {position} is ambiguous: its old_text appears {count} times. Add surrounding lines to make it unique.")
+
+        text = text.replace(old, new, 1)
+
+    return text
+
+
+
 
 
 class Workspace:
@@ -163,10 +206,12 @@ class Workspace:
     def list_files(self, project: str) -> list[dict[str, Any]]:
         root = self._project_root(project)
         entries: list[dict[str, Any]] = []
-        stack = [root]
+        # Breadth first, so a listing cut at MAX_LIST_ENTRIES loses the deepest
+        # files rather than whole top-level folders.
+        pending = deque([root])
 
-        while stack and len(entries) < MAX_LIST_ENTRIES:
-            directory = stack.pop()
+        while pending and len(entries) < MAX_LIST_ENTRIES:
+            directory = pending.popleft()
 
             try:
                 children = sorted(directory.iterdir())
@@ -178,10 +223,11 @@ class Workspace:
                     continue
 
                 if child.is_dir():
-                    if child.name in FORBIDDEN_DIRS or child.name.startswith("."):
+                    # Build caches such as cargo's target/ tag themselves; their files would crowd out the sources.
+                    if child.name in FORBIDDEN_DIRS or child.name.startswith(".") or (child / "CACHEDIR.TAG").is_file():
                         continue
 
-                    stack.append(child)
+                    pending.append(child)
                     continue
 
                 relative = child.relative_to(root)
@@ -238,9 +284,6 @@ class Workspace:
 
         return root.name, str(relative), candidate
 
-    def propose(self, project: str, path: str, content: str) -> WriteRequest:
-        return self._prepare(project, path, content)[0]
-
     def _prepare(self, project: str, path: str, content: str) -> tuple[WriteRequest, Path]:
         """Resolve once and build the request; never repeated after approval."""
         if not isinstance(content, str):
@@ -294,6 +337,21 @@ class Workspace:
         self.turn_writes.append(f"{request.project}/{request.path}")
 
         return WriteResult(project=request.project, path=request.path, created=request.is_new, bytes_written=request.byte_count, backup=backup)
+
+    def edit(self, project: str, path: str, edits: Any) -> WriteResult:
+        """Apply targeted edits to an existing file, then write it like any other change.
+
+        Only an existing file is edited; a new file goes through :meth:`write`.
+        The edits are resolved to final content and handed to :meth:`write`, so
+        the diff, approval, race check and backup are exactly the same.
+        """
+        original = self.read(project, path)
+        updated = _apply_edits(original, edits)
+
+        if updated == original:
+            raise WorkspaceRefused("The edits leave the file unchanged.")
+
+        return self.write(project, path, updated)
 
     @staticmethod
     def _atomic_write(candidate: Path, content: str) -> None:

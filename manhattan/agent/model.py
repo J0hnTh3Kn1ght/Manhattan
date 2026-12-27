@@ -99,6 +99,25 @@ class ToolCallAssembler:
                 if isinstance(arguments, str):
                     slot["arguments"] += arguments
 
+    def progress(self) -> tuple[int, str | None]:
+        """Argument characters gathered so far, and the name of the call still receiving them.
+
+        Drives a progress indicator while a large tool call, such as a
+        whole-file write, streams in.
+        """
+        total = 0
+        active: str | None = None
+
+        for index in self._order:
+            slot = self._slots[index]
+            total += len(slot["arguments"])
+            name = slot["name"].strip()
+
+            if name:
+                active = name
+
+        return total, active
+
     def build(self) -> tuple[ToolCall, ...]:
         calls: list[ToolCall] = []
 
@@ -208,9 +227,9 @@ class LlamaServerClient:
 
         if tools:
             payload["tools"] = tools
+            # parallel_tool_calls is left to llama-server, which allows several
+            # calls per round when the model's chat template supports them.
             payload["tool_choice"] = "auto" if allow_tools else "none"
-            # One call at a time keeps the transcript simple on a single-slot server.
-            payload["parallel_tool_calls"] = False
 
         return payload
 

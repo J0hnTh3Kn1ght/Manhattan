@@ -94,6 +94,10 @@ MAX_READ_BYTES = 512_000
 #: Bounds a runaway loop and the number of approval prompts.
 MAX_WRITES_PER_TURN = 20
 
+#: Edits applied by one workspace_edit call. Bounds a malformed request and
+#: keeps the resulting diff reviewable.
+MAX_EDITS_PER_CALL = 32
+
 MAX_LIST_ENTRIES = 400
 
 #: Outside the project, so a planted symlink cannot redirect the copy and

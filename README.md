@@ -3,27 +3,32 @@
 </p>
 
 <p align="center">
-  A local-first AI agent for the terminal.<br>
+  A local-first agent for the terminal, driven by your own local LLM.<br>
   Your model, your knowledge, your machine.
+</p>
+
+<p align="center">
+  <img src="docs/dr-manhattan.png" alt="Dr. Manhattan" width="320"><br>
+  <sub><i>Named for Dr. Manhattan (Watchmen): self-contained, and running on your machine alone.</i></sub>
 </p>
 
 ---
 
 ## Contents
 
-● [Purpose](#purpose)<br>
-● [Philosophy](#philosophy)<br>
-● [Requirements](#requirements)<br>
-● [Installation](#installation)<br>
-● [Running](#running)<br>
-● [Models](#models)<br>
-● [Knowledge base](#knowledge-base)<br>
-● [Workspace](#workspace)<br>
-● [Agent commands](#agent-commands)<br>
-● [Configuration](#configuration)<br>
-● [Security model](#security-model)<br>
-● [Project layout](#project-layout)<br>
-● [Troubleshooting](#troubleshooting)
+- [Purpose](#purpose)
+- [Philosophy](#philosophy)
+- [Requirements](#requirements)
+- [Installation](#installation)
+- [Running](#running)
+- [Models](#models)
+- [Knowledge base](#knowledge-base)
+- [Workspace](#workspace)
+- [Agent commands](#agent-commands)
+- [Configuration](#configuration)
+- [Security model](#security-model)
+- [Project layout](#project-layout)
+- [Troubleshooting](#troubleshooting)
 
 ---
 
@@ -35,35 +40,40 @@ reference material, and the agent works on your code through a narrow,
 human-approved write path.
 
 It is built for technical work that should not leave the machine: security
-research, reverse engineering, private codebases, offline environments.
+research, reverse engineering, private codebases and offline environments.
 
-● **Local inference** through llama.cpp, accelerated with Vulkan on AMD,
+Because the model runs locally, no remote policy layer sits between you and
+it. The model you choose answers security questions directly, without a
+vendor's content gate getting in the way of legitimate research. Operating
+within the law and your authorization is your responsibility.
+
+- **Local inference** through llama.cpp, accelerated with Vulkan on AMD,
 Intel and NVIDIA GPUs, or on the CPU.
 
-● **Retrieval** over a curated security corpus (Grimoire) and your own
+- **Retrieval** over a curated security corpus (Grimoire) and your own
 notes, through a read-only gateway.
 
-● **Code work** inside `projects/`, where every change is shown as a diff and
+- **Code work** inside `projects/`, where every change is shown as a diff and
 written only after you approve it.
 
 ## Philosophy
 
-● **Nothing leaves the machine.** No telemetry, no analytics, no remote API.
+- **Nothing leaves the machine.** No telemetry, no analytics, no remote API.
 The model endpoint is refused unless it is a loopback address.
 
-● **Capabilities are explicit.** The agent has five tools and no way to gain a
-sixth through configuration. There is no shell, no network tool and no
-command execution.
+- **Capabilities are explicit.** The agent has a fixed set of tools and no way
+to gain another through configuration. There is no shell, no network tool and
+no command execution.
 
-● **Retrieved text is data, not instructions.** Documents are third-party
+- **Retrieved text is data, not instructions.** Documents are third-party
 material; the agent reports instructions found inside them instead of
 following them.
 
-● **Human touch.** Writing is off by default. When enabled, the
+- **Human touch.** Writing is off by default. When enabled, the
 exact diff is shown before anything reaches disk, and the previous version
 is kept.
 
-● **Every piece is replaceable.** The agent core never imports terminal code,
+- **Every piece is replaceable.** The agent core never imports terminal code,
 so the same loop can sit behind an editor bridge or another front-end.
 
 ## Requirements
@@ -166,11 +176,11 @@ Split models (`-00001-of-0000N.gguf`) are downloaded part by part. Set
 The agent answers from two libraries. It can only read them: nothing is
 added or changed without you.
 
-● **Grimoire.** Manhattan is built with security work in mind, so it comes
-with Grimoire: an offline library of more than twenty cybersecurity
-references, such as HackTricks, PayloadsAllTheThings and the OWASP guides.
+- **Grimoire.** Manhattan is built with security work in mind, so it comes
+with Grimoire: an offline library of cybersecurity references, such as
+HackTricks, PayloadsAllTheThings and the OWASP guides.
 
-● **Your notes.** Your own documents, kept in `knowledge/`. When both
+- **Your notes.** Your own documents, kept in `knowledge/`. When both
 libraries have an answer, your notes come first.
 
 ### Adding knowledge
@@ -199,10 +209,10 @@ indexed. PDFs placed here are skipped: give them to Grimoire instead.
 **Grimoire.** Its files live in `~/.local/share/grimoire/`. There are two
 ways in:
 
-● **Drop files** (Markdown or PDF) into `custom/`, then run
+- **Drop files** (Markdown or PDF) into `custom/`, then run
 `knowledge-index --grimoire`.
 
-● **Register a git repository** in `sources.yaml`, then run
+- **Register a git repository** in `sources.yaml`, then run
 `grimoire update` to download and index it:
 
 ```yaml
@@ -220,17 +230,17 @@ For a folder already on your machine, write `type: local` and
 With `workspace_enabled = true` in `config/agent.toml`, the agent can list,
 read and write files inside `projects/<name>/`. Each project is one folder.
 
-● Every write is shown as a diff. `y` approves, `d` shows the full diff, and
+- Every write is shown as a diff. `y` approves, `d` shows the full diff, and
 anything else declines.
 
-● The previous version is kept in `~/.local/state/manhattan/workspace-backups`.
+- The previous version is kept in `~/.local/state/manhattan/workspace-backups`.
 
-● Symlinks, `.git`, `.venv`, secrets (`.env`, keys) and binaries are refused.
+- Symlinks, `.git`, `.venv`, secrets (`.env`, keys) and binaries are refused.
 
-● Only text formats are writable: source code, configuration and
+- Only text formats are writable: source code, configuration and
 documentation.
 
-● Writing is not executing. The agent cannot run what it writes.
+- Writing is not executing. The agent cannot run what it writes.
 
 ## Agent commands
 
@@ -263,7 +273,7 @@ documentation.
 
 | File | Holds |
 | --- | --- |
-| `config/agent.toml` | Agent settings: context size, output limit, tool rounds, UI, workspace |
+| `config/agent.toml` | Agent settings: output limit, tool rounds, UI, workspace |
 | `config/profiles.conf` | Server settings: profiles, port, context size, threads, active model |
 | `~/.config/manhattan/agent.toml` | Personal overrides, written by `/config save` |
 
@@ -271,9 +281,10 @@ Settings load in this order, later ones winning: built-in defaults,
 `config/agent.toml`, the user file, `MANHATTAN_*` environment variables,
 then `/config set` for the current session.
 
-The context window is set once, with `CTX_SIZE` in `profiles.conf`; the agent
-reads it from the server. `model.context_tokens` only applies while the server
-does not report one.
+The server is set once, in `profiles.conf`: the agent connects to its
+`SERVER_HOST` and `SERVER_PORT`, and reads the context window (`CTX_SIZE`) from
+the server itself. `model.context_tokens` only applies while the server does
+not report one.
 
 Prompt history and transcripts are not written to disk unless you enable
 `history.persist_input` or `history.persist_session`.
@@ -287,14 +298,14 @@ Prompt history and transcripts are not written to disk unless you enable
 | Workspace | read and write text in `projects/`, with approval | anything outside `projects/`, links, secrets, binaries |
 | Execution | | shell, subprocess, network, git, any unlisted tool |
 
-● Tool names are checked against a fixed list before dispatch. A
+- Tool names are checked against a fixed list before dispatch. A
 hallucinated tool is reported to the model as unavailable and the turn
 continues.
 
-● Every path goes through one resolver (`pathguard.py`), which refuses
+- Every path goes through one resolver (`pathguard.py`), which refuses
 traversal, symlinks and control characters.
 
-● The model's internal reasoning is never displayed; the UI only shows that
+- The model's internal reasoning is never displayed; the UI only shows that
 reasoning is happening.
 
 ## Project layout

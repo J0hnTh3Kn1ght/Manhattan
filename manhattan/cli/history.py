@@ -5,7 +5,7 @@ Both are off by default. When enabled, files are local and owner-only.
 
 from __future__ import annotations
 
-from json import dumps
+from json import dumps, loads
 from os import close, O_CREAT, O_WRONLY, open as os_open
 from time import strftime, time
 from dataclasses import dataclass
@@ -75,6 +75,22 @@ class SessionStore:
     @property
     def path(self) -> Path:
         return self.config.session_dir / f"{self.session_id}.json"
+
+    def saved_sessions(self) -> list[Path]:
+        """Session files already on disk, oldest first; names are timestamped."""
+        directory = self.config.session_dir
+
+        if not directory.exists():
+            return []
+
+        return sorted(directory.glob("*.json"))
+
+    @staticmethod
+    def read_messages(path: Path) -> list:
+        """Transcript entries stored in a session file. Raises OSError/ValueError when it cannot be read or parsed."""
+        data = loads(path.read_text(encoding="utf-8"))
+
+        return data.get("messages", []) if isinstance(data, dict) else []
 
     def save(self, conversation: Conversation) -> SessionRecord | None:
         """Write the conversation snapshot; ``None`` when disabled or empty."""

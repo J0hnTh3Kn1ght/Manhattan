@@ -1,0 +1,55 @@
+#!/bin/sh
+# Restart the local Manhattan model server.
+set -eu
+
+SELF="$0"
+
+if command -v readlink >/dev/null 2>&1; then
+    SELF="$(readlink -f -- "$0" 2>/dev/null || printf '%s' "$0")"
+fi
+
+ROOT="$(CDPATH='' cd -- "$(dirname -- "$SELF")/.." && pwd)"
+
+. "$ROOT/scripts/lib/manhattan-ui.sh"
+
+CONFIG="$ROOT/config/profiles.conf"
+
+
+
+usage() {
+    printf 'Usage: ai-restart [standard|safe|performance]\n\n'
+    printf 'Stops the profile if running, then starts it again.\n'
+    printf 'Without a profile, ACTIVE_PROFILE in config/profiles.conf is used.\n'
+}
+
+
+
+case "${1:-}" in
+    -h | --help)
+        usage
+        exit 0
+        ;;
+esac
+
+if [ -f "$CONFIG" ]; then
+    # shellcheck disable=SC1090
+    . "$CONFIG"
+fi
+
+PROFILE="${1:-${ACTIVE_PROFILE:-standard}}"
+
+case "$PROFILE" in
+    standard | safe | performance) ;;
+    *)
+        mh_fail "Unknown profile: $PROFILE"
+        mh_blank
+        usage
+        exit 1
+        ;;
+esac
+
+# Stop that one profile (a no-op when it is not running), then start it.
+# set -e aborts the restart if the stop genuinely fails.
+"$ROOT/scripts/ai-stop" "$PROFILE"
+mh_blank
+exec "$ROOT/scripts/ai-start" "$PROFILE"

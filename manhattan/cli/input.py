@@ -134,7 +134,6 @@ class InputSession:
     def __init__(self, config: Config, registry: CommandRegistry, history: History, style: Style, *, context_hint: Callable[[], str] | None = None, hardware: HardwareMonitor | None = None) -> None:
         self.config = config
         self.registry = registry
-        #: Short right-hand status string, or "" for none.
         self.context_hint = context_hint
         self.hardware = hardware
 
@@ -162,7 +161,6 @@ class InputSession:
         def _(event) -> None:
             buffer = event.current_buffer
 
-            # Enter accepts a completion rather than sending the line.
             if buffer.complete_state and buffer.complete_state.current_completion:
                 buffer.apply_completion(buffer.complete_state.current_completion)
                 return
@@ -205,7 +203,7 @@ class InputSession:
 
         try:
             hint = self.context_hint()
-        except Exception:  # noqa: BLE001
+        except Exception:
             return FormattedText([])
 
         if not hint:
@@ -220,7 +218,7 @@ class InputSession:
         try:
             columns = get_app().output.get_size().columns
             segments = status_segments(self.hardware.snapshot(), columns - 1, self.config.hardware_monitoring)
-        except Exception:  # noqa: BLE001
+        except Exception:
             return FormattedText([])
 
         return FormattedText([(f"class:hw.{level}", text) for level, text in segments])

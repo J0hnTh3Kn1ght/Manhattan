@@ -16,6 +16,9 @@
 # The test suite is kept for local development only.
 /tests/
 
+# Archives written by `manhattan-setup backup`.
+/backups/
+
 # Interrupted downloads and setup scratch files.
 *.part
 .setup-*

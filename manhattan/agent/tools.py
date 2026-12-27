@@ -187,6 +187,12 @@ class ToolRegistry:
             root = arguments.get("source" if name == "knowledge_read" else "project")
             return ToolPresentation(name, (_shorten_path(str(root or "?"), str(arguments.get("path") or "?")),))
 
+        if name == "workspace_edit":
+            location = _shorten_path(str(arguments.get("project") or "?"), str(arguments.get("path") or "?"))
+            edits = arguments.get("edits")
+            count = len(edits) if isinstance(edits, list) else 0
+            return ToolPresentation(name, (location, f"{count} edit" + ("" if count == 1 else "s")))
+
         if name == "workspace_list":
             project = arguments.get("project")
             details: tuple[str, ...] = (str(project),) if project else ("all projects",)
@@ -231,6 +237,11 @@ class ToolRegistry:
             size = payload.get("bytes_written")
             size = size if isinstance(size, int) else 0
             return ToolPresentation(f"{state}, {_human_size(size)}", ())
+
+        if name == "workspace_edit":
+            size = payload.get("bytes_written")
+            size = size if isinstance(size, int) else 0
+            return ToolPresentation(f"edited, {_human_size(size)}", ())
 
         if name == "workspace_read":
             chars = payload.get("content_chars")

@@ -18,7 +18,7 @@ ALLOWED_MODEL_SCHEMES: frozenset[str] = frozenset({"http"})
 KNOWLEDGE_TOOL_NAMES: frozenset[str] = frozenset({"knowledge_search", "knowledge_read"})
 
 # Offered only when AgentConfig.workspace_enabled is set.
-WORKSPACE_TOOL_NAMES: frozenset[str] = frozenset({"workspace_list", "workspace_read", "workspace_write"})
+WORKSPACE_TOOL_NAMES: frozenset[str] = frozenset({"workspace_list", "workspace_read", "workspace_write", "workspace_edit"})
 
 # Adding a name here is a security decision. A session may offer fewer.
 AUTHORIZED_TOOLS: frozenset[str] = KNOWLEDGE_TOOL_NAMES | WORKSPACE_TOOL_NAMES

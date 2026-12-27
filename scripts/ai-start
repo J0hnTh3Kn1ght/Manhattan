@@ -1,5 +1,5 @@
 #!/bin/sh
-# Start the local Manhattan-AI model server.
+# Start the local Manhattan model server.
 set -eu
 
 SELF="$0"
@@ -21,9 +21,10 @@ READY_TIMEOUT="${MANHATTAN_READY_TIMEOUT:-120}"
 
 usage() {
     printf 'Usage: ai-start [standard|safe|performance]\n\n'
-    printf '  standard     balanced VRAM headroom (default)\n'
+    printf '  standard     balanced VRAM headroom\n'
     printf '  safe         more headroom, lower performance\n'
-    printf '  performance  less headroom, higher performance\n'
+    printf '  performance  less headroom, higher performance\n\n'
+    printf 'Without a profile, ACTIVE_PROFILE in config/profiles.conf is used.\n'
 }
 
 
@@ -35,7 +36,12 @@ case "${1:-}" in
         ;;
 esac
 
-PROFILE="${1:-standard}"
+if [ -f "$CONFIG" ]; then
+    # shellcheck disable=SC1090
+    . "$CONFIG"
+fi
+
+PROFILE="${1:-${ACTIVE_PROFILE:-standard}}"
 
 case "$PROFILE" in
     standard | safe | performance) ;;
@@ -48,11 +54,6 @@ case "$PROFILE" in
 esac
 
 SERVICE="manhattan-ai@${PROFILE}.service"
-
-if [ -f "$CONFIG" ]; then
-    # shellcheck disable=SC1090
-    . "$CONFIG"
-fi
 
 SERVER_HOST="${SERVER_HOST:-127.0.0.1}"
 SERVER_PORT="${SERVER_PORT:-8080}"
@@ -83,7 +84,7 @@ check_unit_path() {
 
     [ "$resolved_unit" != "$resolved_expected" ] || return 0
 
-    mh_warn "The systemd unit points at a different copy of Manhattan-AI."
+    mh_warn "The systemd unit points at a different copy of Manhattan."
     mh_note "unit:    $resolved_unit"
     mh_note "project: $resolved_expected"
     mh_note "To repoint it, set ExecStart in"
@@ -110,7 +111,7 @@ probe_health() {
 
 
 
-mh_title "Manhattan-AI" "Local model server"
+mh_title "Manhattan" "Local model server"
 mh_field "profile" "$PROFILE"
 mh_field "endpoint" "$ENDPOINT"
 mh_blank

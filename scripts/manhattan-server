@@ -1,5 +1,5 @@
 #!/bin/sh
-# Manhattan-AI local model server, started by manhattan-ai@<profile>.service.
+# Manhattan local model server, started by manhattan-ai@<profile>.service.
 set -eu
 
 SELF="$0"
@@ -65,6 +65,7 @@ SERVER_HOST="${SERVER_HOST:-127.0.0.1}"
 SERVER_PORT="${SERVER_PORT:-8080}"
 CTX_SIZE="${CTX_SIZE:-8192}"
 THREADS="${THREADS:-12}"
+LOAD_MODE="${LOAD_MODE:-auto}"
 
 # Relative to the project unless absolute. Written by manhattan-setup.
 MODEL_FILE="${MODEL_FILE:-models/glm/GLM-4.7-Flash-Q4_K.gguf}"
@@ -79,7 +80,7 @@ case "$SERVER_HOST" in
     127.0.0.1 | ::1 | localhost) ;;
     *)
         mh_fail "Refusing to bind to a non-loopback address: $SERVER_HOST"
-        mh_note "Manhattan-AI is local-only. Fix SERVER_HOST in:"
+        mh_note "Manhattan is local-only. Fix SERVER_HOST in:"
         mh_note "$CONFIG"
         exit 1
         ;;
@@ -88,10 +89,11 @@ esac
 require_executable "$LLAMA_SERVER" "llama-server binary not found."
 require_file "$MODEL" "Model file not found."
 
-mh_title "Manhattan-AI" "Local model server"
+mh_title "Manhattan" "Local model server"
 mh_field "profile" "$PROFILE"
 mh_field "fit target" "${FIT_TARGET} MiB"
 mh_field "context" "${CTX_SIZE} tokens"
+mh_field "load mode" "$LOAD_MODE"
 mh_field "model" "$(basename "$MODEL")"
 mh_field "endpoint" "http://${SERVER_HOST}:${SERVER_PORT}"
 mh_blank
@@ -101,6 +103,7 @@ exec "$LLAMA_SERVER" \
     --host "$SERVER_HOST" \
     --port "$SERVER_PORT" \
     --ctx-size "$CTX_SIZE" \
+    --load-mode "$LOAD_MODE" \
     --fit on \
     --fit-target "$FIT_TARGET" \
     --threads "$THREADS" \

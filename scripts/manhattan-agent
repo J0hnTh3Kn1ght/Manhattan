@@ -1,5 +1,5 @@
 #!/bin/sh
-# Manhattan-AI terminal agent launcher. Uses the project .venv when present.
+# Manhattan terminal agent launcher. Uses the project .venv when present.
 set -eu
 
 # Resolve symlinks: the launcher is usually linked into ~/.local/bin.

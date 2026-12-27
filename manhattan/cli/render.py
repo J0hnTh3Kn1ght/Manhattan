@@ -19,7 +19,7 @@ from rich.table import Table
 from rich.text import Text
 from rich.theme import Theme
 
-from ..agent.events import AgentError, AgentEvent, AgentNotice, AssistantFinished, AssistantStarted, AssistantThinking, AssistantToken, ToolFailed, ToolFinished, ToolStarted, TurnCancelled, TurnFinished, TurnStarted
+from ..agent.events import AgentError, AgentEvent, AgentNotice, AssistantFinished, AssistantStarted, AssistantThinking, AssistantToken, AssistantWriting, ToolFailed, ToolFinished, ToolStarted, TurnCancelled, TurnFinished, TurnStarted
 from ..config import Config, ConfigError, HardwareConfig
 from .hardware import HardwareMonitor, status_segments
 from .markdown import MarkdownStream
@@ -114,6 +114,7 @@ class HardwareLine:
         segments = status_segments(self.monitor.snapshot(), options.max_width, self.settings)
 
         if segments:
+            yield Text("\n\n", style="manhattan.hw.label")
             yield Text.assemble(*((text, f"manhattan.hw.{level}") for level, text in segments), no_wrap=True, overflow="crop")
 
 
@@ -211,6 +212,18 @@ class ConsoleRenderer:
     def _on_AssistantThinking(self, event: AssistantThinking) -> None:
         if not self._streaming:
             self._set_status("Reasoning")
+
+    def _on_AssistantWriting(self, event: AssistantWriting) -> None:
+        if self._streaming:
+            return
+
+        if event.tool not in {"workspace_write", "workspace_edit"}:
+            self._set_status("Preparing tool call")
+            return
+
+        chars = event.chars
+        size = f"{chars} chars" if chars < 1024 else f"{chars / 1024:.1f} KB"
+        self._set_status(f"Writing {size}")
 
     def _on_AssistantToken(self, event: AssistantToken) -> None:
         if not self._label_shown:
@@ -375,7 +388,7 @@ class ConsoleRenderer:
 
             try:
                 live.stop()
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
 
         self._streaming = False

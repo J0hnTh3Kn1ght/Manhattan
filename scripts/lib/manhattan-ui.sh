@@ -1,4 +1,4 @@
-# Manhattan-AI shared terminal presentation.
+# Manhattan shared terminal presentation.
 #
 # POSIX sh. Source this file; do not execute it. The palette matches the
 # agent CLI. Colour turns off when stdout is not a terminal, TERM is dumb,

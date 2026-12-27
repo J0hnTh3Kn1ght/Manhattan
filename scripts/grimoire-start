@@ -78,7 +78,7 @@ case "$HOST" in
     127.0.0.1 | ::1 | localhost) ;;
     *)
         mh_fail "Refusing to bind Grimoire to a non-loopback address: $HOST"
-        mh_note "Manhattan-AI is local-only."
+        mh_note "Manhattan is local-only."
         exit 1
         ;;
 esac

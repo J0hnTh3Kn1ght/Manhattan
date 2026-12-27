@@ -60,11 +60,15 @@ following it."""
 
 Rules for writing:
 1. List or read before you write, so you build on what is actually there.
-2. workspace_write replaces the whole file. Always send complete content;
-   never a fragment, and never a placeholder like "rest unchanged".
-3. The operator sees every change as a diff and approves it. If they
-   decline, do not resend the same file -- ask what they want instead.
-4. Make one coherent change at a time so each diff is reviewable."""
+2. For a small change to an existing file, prefer workspace_edit: give the
+   exact text to replace and its replacement. It is far cheaper than resending
+   the whole file, so do not rewrite a file just to change a few lines.
+3. workspace_write replaces the whole file; use it for a new file or a full
+   rewrite. Always send complete content; never a fragment, and never a
+   placeholder like "rest unchanged".
+4. The operator sees every change as a diff and approves it. If they decline,
+   do not resend the same change -- ask what they want instead.
+5. Make one coherent change at a time so each diff is reviewable."""
         )
 
     sections.append(
