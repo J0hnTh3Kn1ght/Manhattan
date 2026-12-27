@@ -45,7 +45,7 @@ class ToolCallTextGuard:
 
     With ``tool_choice`` set to none, llama-server does not parse the marker
     (``<tool_call>`` for GLM and Qwen) and it would arrive as answer text.
-    Text streams out except a tail that could still start the marker; from the
+    Text streams out except a tail that could still start the marker. From the
     marker on, everything is dropped.
     """
 
@@ -105,9 +105,9 @@ class Agent:
         self.conversation = conversation or Conversation(build_system_prompt(tools.names, tools.knowledge_sources()))
         self.cancellation = Cancellation()
         self.turns = 0
-        #: The window llama-server reports; model.context_tokens stands in until it does.
+        # The window llama-server reports; model.context_tokens stands in until it does.
         self.server_context: int | None = None
-        # Where the running turn's messages begin; earlier ones may be trimmed for room.
+        # Where the running turn's messages begin. Earlier ones may be trimmed for room.
         self._turn_start = 0
 
         # Kept outside the round so an interrupted generation can be recorded.
@@ -116,8 +116,7 @@ class Agent:
     # session control
 
     def clear(self) -> None:
-        # Rebuilt each time: /reset may have changed which tools are offered,
-        # and knowledge-index may have added a folder since the session opened.
+        # Rebuilt each time: /reset changes the tools offered, knowledge-index the folders.
         self.conversation.clear(build_system_prompt(self.tools.names, self.tools.knowledge_sources()))
         self.turns = 0
 
@@ -158,8 +157,7 @@ class Agent:
     def context_stats(self) -> ContextStats:
         model = self.config.model
         window = self.server_context or model.context_tokens
-        # At most half the window, so a large output budget tuned for one model
-        # cannot leave no room for input on a smaller one.
+        # At most half the window: an output budget tuned for one model must still leave input room on a smaller one.
         return self.conversation.stats(limit=window, chars_per_token=model.chars_per_token, reserved_output=min(model.max_output_tokens, window // 2))
 
     def server_info(self) -> ServerInfo:
@@ -176,7 +174,7 @@ class Agent:
 
         The window changes only when llama-server restarts, so probing /props
         every turn is wasted work. A ContextOverflow clears the cache, so a
-        window a restart shrank is picked up on the next turn; a larger one at
+        window a restart shrank is picked up on the next turn, a larger one at
         the next explicit probe.
         """
         if self.server_context is None:
@@ -187,7 +185,7 @@ class Agent:
     def run_turn(self, prompt: str) -> Iterator[AgentEvent]:
         """Run one user turn, yielding events.
 
-        The caller may stop consuming at any point; ``finally`` keeps the
+        The caller may stop consuming at any point. ``finally`` keeps the
         conversation consistent either way.
         """
         prompt = prompt.strip()
@@ -211,7 +209,7 @@ class Agent:
         yield TurnStarted(prompt=prompt)
 
         try:
-            # The window sizes tool-result room; learn it once and reuse it.
+            # The window sizes tool-result room. Learn it once and reuse it.
             self._ensure_server_context()
             yield from self._drive(started)
             settled = True
@@ -224,7 +222,7 @@ class Agent:
             settled = True
             yield TurnCancelledEvent(partial_text=partial)
         except ManhattanError as exc:
-            # A restart may have shrunk the window; re-probe before the next turn.
+            # A restart may have shrunk the window. Re-probe before the next turn.
             if isinstance(exc, ContextOverflow):
                 self.server_context = None
 
@@ -233,7 +231,7 @@ class Agent:
             written = workspace.turn_writes if workspace is not None else []
 
             if written:
-                # Files already written outlive the rollback; keep a record of them.
+                # Files already written outlive the rollback. Keep a record of them.
                 self.conversation.add_user(prompt)
                 self.conversation.add_assistant(
                     f"(This turn failed before finishing: {exc.message} These files were already saved: {', '.join(written)}.)", interrupted=True
@@ -316,7 +314,6 @@ class Agent:
             yield AgentNotice(f"Trimmed {trimmed} older tool result{'' if trimmed == 1 else 's'} to free context; /history keeps the full text.")
 
         messages = self.conversation.wire()
-        # Tools exist but this round runs without them.
         tools_withheld = bool(specs) and not allow_tools
         guard = ToolCallTextGuard(self.config.model.tool_call_marker) if tools_withheld else None
 
@@ -325,9 +322,8 @@ class Agent:
 
         # The same output budget the context accounting reserves.
         max_tokens = self.context_stats().reserved_output
-        # Withheld tools are still described: the template puts them at the top
-        # of the prompt, and dropping them would make the server reprocess the
-        # whole conversation instead of reusing its cache.
+        # Withheld tools are still described, because the template puts them at the top of the prompt.
+        # Dropping them costs a full reprocess of the cache.
         stream = self.transport.stream_chat(messages, specs, cancellation=self.cancellation, allow_tools=allow_tools, max_tokens=max_tokens)
 
         for delta in stream:
@@ -388,7 +384,7 @@ class Agent:
     def _run_tool(self, call: ToolCall) -> Iterator[AgentEvent]:
         # Checked against this session's tools: a disabled tool is refused too.
         if call.name not in self.tools.names:
-            # An invented capability is reported to the model; the turn continues.
+            # An invented capability is reported to the model. Continuing...
             yield ToolStarted(call_id=call.id, name=call.name, title=call.name)
             self.conversation.add_tool_result(call, unauthorized_tool_result(call.name, self.tools.names))
             yield ToolFailed(call_id=call.id, name=call.name, error=f"{call.name} is not an available tool.")

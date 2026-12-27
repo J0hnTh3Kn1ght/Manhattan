@@ -37,8 +37,8 @@ class ConfigError(ValueError):
 def _server_endpoint() -> str:
     """Where manhattan-server listens: SERVER_HOST and SERVER_PORT from config/profiles.conf.
 
-    The server's own settings are the one place to change its address; the
-    loopback check still applies when the configuration is loaded.
+    The server's own settings are the one place to change its address.
+    The loopback check still applies when the configuration is loaded.
     """
     settings = {"SERVER_HOST": "127.0.0.1", "SERVER_PORT": "8080"}
 
@@ -95,16 +95,14 @@ class ModelConfig:
 @dataclass
 class AgentConfig:
     max_tool_rounds: int = 4
-    # Safe for any model; config/agent.toml tunes them for the installed one.
-    # Each result is also capped by the room left in the window, and the
-    # gateway enforces its own, security-relevant bounds.
+    # Safe for any model. Config/agent.toml tunes them for the installed one.
+    # Also capped by the room left in the window, and by the gateway's own security-relevant bounds.
     tool_result_max_chars: int = 8_000
     search_limit: int = DEFAULT_LIMIT
     read_chars: int = 6_000
     context_warn_ratio: float = 0.85
 
-    # Lets the agent write under projects/, one approved diff at a time. The
-    # dataclass default is off; config/agent.toml ships it on.
+    # Writes under projects/, one approved diff at a time. Off by default here. Config/agent.toml ships it on.
     workspace_enabled: bool = False
 
 
@@ -135,8 +133,7 @@ class HardwareConfig:
 
     enabled: bool = False
     interval: float = 2.0
-    # Use a sensor's own critical limit when the driver publishes one; the
-    # levels below apply otherwise.
+    # Use a sensor's own critical limit when the driver publishes one; the levels below apply otherwise.
     auto_levels: bool = True
     gpu_warn: float = 85.0
     gpu_hot: float = 95.0
@@ -288,8 +285,7 @@ SETTINGS: tuple[Setting, ...] = (
 
 SETTINGS_BY_KEY: dict[str, Setting] = {setting.key: setting for setting in SETTINGS}
 
-#: Validated at load time and fixed for the life of the process: neither
-#: /config set nor /reset may change them.
+# Validated at load time and fixed for the life of the process: neither /config set nor /reset may change them.
 FROZEN_KEYS: frozenset[str] = frozenset({"model.endpoint", "model.name", "history.state_dir"})
 
 
@@ -311,7 +307,7 @@ def get_setting(config: Config, key: str) -> Any:
 
 
 def apply_setting(config: Config, key: str, raw_value: str) -> Any:
-    """Parse and apply one runtime setting; returns the applied value."""
+    """Parse and apply one runtime setting, and return the applied value."""
     if key in FROZEN_KEYS:
         raise ConfigError(f"{key} is fixed for the lifetime of the process and cannot be changed from the CLI.")
 
@@ -497,7 +493,7 @@ def _toml_value(value: Any) -> str:
 
 
 def dump_toml(config: Config, baseline: Config | None = None) -> str:
-    """Serialize the configuration to TOML; with ``baseline``, only what differs from it.
+    """Serialize the configuration to TOML. With ``baseline``, only what differs from it.
 
     /config save passes the shipped config/agent.toml as the baseline, so the
     user file holds the operator's own changes and never pins what
@@ -520,9 +516,8 @@ def dump_toml(config: Config, baseline: Config | None = None) -> str:
     if changed(None, "debug", config.debug):
         lines += [f"debug = {_toml_value(config.debug)}", ""]
 
-    # workspace_enabled grants a capability, so a save never carries it; the
-    # style tables are written as sub-tables below. state_dir is fixed at
-    # runtime but kept, so a save does not move transcripts.
+    # workspace_enabled grants a capability, so a save never carries it. The style tables go below as sub-tables;
+    # state_dir is kept so a save does not move transcripts.
     skipped = {"workspace_enabled", "theme", "prompt_style"}
 
     for name, section in config_sections(config).items():

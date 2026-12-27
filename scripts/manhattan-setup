@@ -1,7 +1,6 @@
 #!/bin/sh
-# Manhattan setup: system packages (apt, dnf, pacman), Python environment,
-# llama.cpp, a GGUF model, Grimoire, the systemd unit and command links.
-# Every step is idempotent and interrupted downloads resume.
+# Manhattan setup: system packages, Python environment, llama.cpp, a GGUF model, Grimoire, the systemd unit and command links.
+# Handles apt, dnf and pacman. Every step is idempotent and interrupted downloads resume.
 #
 #   manhattan-setup                 full install
 #   manhattan-setup model ...       list, search, install or select models
@@ -1012,10 +1011,10 @@ catalog_lookup() {
 
 
 
-# Matched against the lowercased file name, so presets and any Hugging Face
-# GGUF share one table. chars_per_token feeds the agent's context estimate;
-# tool_call_marker is the text it withholds when the model writes a tool call
-# on a round without tools. Whitespace-separated: the marker holds no spaces.
+# Matched against the lowercased file name, so presets and any Hugging Face GGUF share one table.
+# chars_per_token feeds the agent's context estimate.
+# tool_call_marker is the text it withholds when the model writes a tool call on a round without tools.
+# Whitespace-separated: the marker holds no spaces.
 #
 # pattern (ERE)                              chars_per_token  tool_call_marker
 model_families() {
@@ -1450,8 +1449,7 @@ replace_or_append() {
 
 
 set_model_setting() {
-    # set_model_setting <key> <TOML value>: replaces the key inside [model], or
-    # adds it at the end of that table, never under another one.
+    # set_model_setting <key> <TOML value>: replaces the key inside [model], or adds it at the end of that table, never under another one.
     _tmp="$AGENT_TOML.setup-tmp"
 
     # Blank lines are held back so an added key lands before the gap, not after it.
@@ -1953,8 +1951,8 @@ cmd_install() {
 
 
 
-# Pull the project, move llama.cpp onto the pinned commit and rebuild if it
-# changed, refresh the unit and command links, then offer to restart.
+# Pull the project, move llama.cpp onto the pinned commit and rebuild if it changed.
+# Then refresh the unit and command links, and offer to restart.
 cmd_update() {
     SETUP_STARTED="$(date +%s)"
     prepare "$@"
@@ -2152,8 +2150,8 @@ cmd_model() {
 
 
 
-# Echo the models/ path a spec resolves to: a preset name, an absolute path,
-# a models/ path, or a bare file name found under models/. Empty when unknown.
+# Echo the models/ path a spec resolves to: a preset name, an absolute path, a models/ path, or a bare file name found under models/.
+# Empty when unknown.
 locate_installed_model() {
     if catalog_lookup "$1"; then
         printf 'models/%s/%s' "$M_DIR" "$M_FILE"
@@ -2420,8 +2418,7 @@ cmd_backup() {
 
     mkdir -p "$(dirname "$_dest")"
 
-    # Two -C options let tar store clean relative paths from the project root
-    # and from the state directory in one archive.
+    # Two -C options let tar store clean relative paths from the project root and from the state directory in one archive.
     # shellcheck disable=SC2086
     set -- -C "$ROOT" $_members
 

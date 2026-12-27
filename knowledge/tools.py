@@ -67,7 +67,7 @@ KNOWLEDGE_TOOLS: list[dict[str, Any]] = [
 
 
 class KnowledgeToolDispatcher:
-    """Answers with a payload, ``{"error": ...}`` for ordinary failures; never raises them."""
+    """Answers with a payload, ``{"error": ...}`` for ordinary failures. Never raises them."""
 
     def __init__(self, gateway: KnowledgeBase | None = None) -> None:
         self.gateway = gateway if gateway is not None else KnowledgeBase()

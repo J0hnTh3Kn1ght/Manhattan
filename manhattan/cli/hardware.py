@@ -1,10 +1,8 @@
 """Read-only hardware readings for the status line: GPU, VRAM, RAM and CPU temperature.
 
-Everything comes from /proc and /sys; nothing is executed, so the package keeps
-its no-subprocess boundary. amdgpu publishes load, VRAM, power and every
-temperature. NVIDIA's proprietary driver publishes none of it, so on such a
-card only RAM and CPU appear. A reader returns None for what it cannot find;
-nothing here raises.
+Reads /proc and /sys only, never a subprocess. amdgpu exposes load, VRAM,
+power and temperatures. NVIDIA's proprietary driver exposes none, leaving
+only RAM and CPU. A reader returns None for a missing value and never raises.
 """
 
 from __future__ import annotations
@@ -47,9 +45,9 @@ class GpuReading:
     card: str
     driver: str
     busy: int | None = None
-    #: Sensor label to °C, as hwmon names them (edge, junction, mem).
+    # Sensor label to °C, as hwmon names them (edge, junction, mem).
     temperatures: dict[str, float] = field(default_factory=dict)
-    #: Sensor label to the driver's critical limit, for the sensors that publish one.
+    # Sensor label to the driver's critical limit, for the sensors that publish one.
     limits: dict[str, float] = field(default_factory=dict)
     power: float | None = None
     power_cap: float | None = None
@@ -149,7 +147,7 @@ def _hwmon_temperatures(hwmon: Path, kind: str = "input") -> dict[str, float]:
 
 
 def read_cpu_temperature(root: Path) -> tuple[float | None, float | None]:
-    """The package temperature and its critical limit; k10temp publishes no limit."""
+    """The package temperature and its critical limit. k10temp publishes no limit."""
     for hwmon in sorted((root / "sys" / "class" / "hwmon").glob("hwmon*")):
         if _read(hwmon / "name") not in CPU_SENSORS:
             continue
@@ -168,7 +166,7 @@ def read_cpu_temperature(root: Path) -> tuple[float | None, float | None]:
 
 
 def _read_drm_gpu(card: Path) -> GpuReading | None:
-    """amdgpu publishes everything; other drivers usually only temperatures."""
+    """amdgpu publishes everything, other drivers usually only temperatures."""
     device = card / "device"
 
     try:
@@ -190,7 +188,7 @@ def _read_drm_gpu(card: Path) -> GpuReading | None:
         temperatures.update(_hwmon_temperatures(hwmon))
         limits.update(_hwmon_temperatures(hwmon, "crit"))
 
-        # Microwatts. Older kernels have only power1_average, newer ones may have only power1_input.
+        # Microwatts. Older kernels have only power1_average, newer only power1_input.
         microwatts = _read_int(hwmon / "power1_average")
 
         if microwatts is None:
@@ -223,8 +221,7 @@ def read_gpu(root: Path) -> GpuReading | None:
 
         if reading is not None:
             readings.append(reading)
-        # NVIDIA's proprietary driver publishes nothing; the integrated GPU beside it
-        # would be shown as the one running the model.
+        # NVIDIA's driver publishes nothing, and the integrated GPU beside it would be shown as the one running the model.
         elif _read(card / "device" / "vendor") == "0x10de":
             return None
 
@@ -269,8 +266,7 @@ class HardwareMonitor:
         self._requested = now
 
         with self._lock:
-            # The first request, or the first after the thread went idle: read in the
-            # caller, so an old reading is never shown as the current one.
+            # The first request, or the first after the thread went idle: read in the caller, so an old reading is never shown as the current one.
             if now - self._sampled_at > 2 * self.interval():
                 self._refresh()
 
@@ -312,8 +308,7 @@ class HardwareMonitor:
 # ----------------------------------------------------------------------
 # Formatting
 #
-# Segments are (level, text) pairs; each front-end maps the level to its own
-# style. Levels: "label", "bar", "value", "warn", "hot".
+# Segments are (level, text) pairs; each front-end maps the level to its own style. Levels: "label", "bar", "value", "warn", "hot".
 # ----------------------------------------------------------------------
 
 Segment = tuple[str, str]

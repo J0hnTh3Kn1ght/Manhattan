@@ -1,7 +1,7 @@
 """Prompt policy on top of prompt_toolkit.
 
-Enter sends; Alt+Enter or Ctrl+J inserts a newline; a trailing backslash
-continues the line; an open code fence keeps the prompt open.
+Enter sends. Alt+Enter or Ctrl+J inserts a newline, a trailing backslash
+continues the line, and an open code fence keeps the prompt open.
 """
 
 from __future__ import annotations
@@ -43,7 +43,6 @@ def build_prompt_style(overrides: dict[str, str]) -> Style:
     }
 
     for name in overrides:
-        # prompt_toolkit checks class names with an assert, which python -O strips.
         if not fullmatch(r"[a-z0-9._-]+", name):
             raise ConfigError(f"ui.prompt_style: invalid style name {name!r}; use lowercase letters, digits, '.', '_' and '-'.")
 
@@ -95,7 +94,6 @@ class CommandCompleter(Completer):
     def get_completions(self, document: Document, complete_event: object) -> Iterable[Completion]:
         text = document.text_before_cursor
 
-        # Only the first line can start a command.
         if "\n" in text:
             return
 
@@ -224,7 +222,7 @@ class InputSession:
         return FormattedText([(f"class:hw.{level}", text) for level, text in segments])
 
     def _apply_toolbar(self) -> float:
-        """Show or hide the toolbar for this prompt; returns the refresh interval, 0 for none."""
+        """Show or hide the toolbar for this prompt. Returns the refresh interval, 0 for none."""
         if not self.config.hardware_monitoring.enabled or self.hardware is None:
             # prompt() treats None as "unchanged", so the attribute is set directly.
             self.session.bottom_toolbar = None

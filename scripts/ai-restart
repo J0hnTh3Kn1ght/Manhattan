@@ -48,8 +48,7 @@ case "$PROFILE" in
         ;;
 esac
 
-# Stop that one profile (a no-op when it is not running), then start it.
-# set -e aborts the restart if the stop genuinely fails.
+# Stop that one profile (a no-op when it is not running), then start it. set -e aborts the restart if the stop genuinely fails.
 "$ROOT/scripts/ai-stop" "$PROFILE"
 mh_blank
 exec "$ROOT/scripts/ai-start" "$PROFILE"

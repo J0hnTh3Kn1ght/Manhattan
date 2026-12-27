@@ -1,6 +1,6 @@
 """Terminal state recovery.
 
-A turn can be interrupted mid live region or mid escape sequence; the guard
+A turn can be interrupted mid live region or mid escape sequence. The guard
 restores the terminal on the way out, including after an exception.
 """
 

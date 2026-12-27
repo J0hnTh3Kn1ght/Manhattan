@@ -31,11 +31,11 @@ from .terminal import terminal_guard
 class ManhattanApp:
     def __init__(self, config: Config, console: Console | None = None, config_path: Path | None = None, cli_overrides: dict[str, str] | None = None) -> None:
         self.config = config
-        #: So /reset reloads the same file rather than the defaults.
+        # -> So /reset reloads the same file rather than the defaults.
         self.config_path = config_path
-        #: Reapplied after a reload so /reset keeps --debug and --no-color.
+        # -> Reapplied after a reload so /reset keeps --debug and --no-color.
         self.cli_overrides = dict(cli_overrides or {})
-        #: /config set changes this session; /config save writes them over what the files say.
+        # -> /config set changes this session; /config save writes them over what the files say.
         self.session_settings: dict[str, str] = {}
         self.prompt_style = build_prompt_style(config.ui.prompt_style)
         self.hardware = HardwareMonitor(lambda: self.config.hardware_monitoring.interval)
@@ -160,7 +160,7 @@ class ManhattanApp:
             return None
 
     def load_session(self, path: Path) -> int | None:
-        """Replace the live conversation with a saved transcript; returns the message count, or None on failure."""
+        """Replace the live conversation with a saved transcript. Returns the message count, or None on failure."""
         try:
             entries = self.sessions.read_messages(path)
         except (OSError, ValueError) as exc:
@@ -177,7 +177,7 @@ class ManhattanApp:
         self.ui.console.no_color = not self.config.ui.color
 
     def reload_styles(self) -> None:
-        """Rebuild the theme and prompt style after /reset; an invalid one keeps the current styles."""
+        """Rebuild the theme and prompt style after /reset. An invalid one keeps the current styles."""
         try:
             theme = build_theme(self.config.ui.theme)
             style = build_prompt_style(self.config.ui.prompt_style)
@@ -185,7 +185,7 @@ class ManhattanApp:
             self.ui.error(f"Styles not reloaded: {exc}")
             return
 
-        # Replaces the theme pushed by an earlier reload; the one built at startup stays underneath.
+        # Replaces the theme pushed by an earlier reload. The one built at startup stays underneath.
         if self._theme_reloaded:
             self.ui.console.pop_theme()
 
@@ -246,8 +246,8 @@ class ManhattanApp:
                 except (ValueError, TypeError):
                     pass
 
-        # After every turn, not only at exit: closing the terminal or losing an SSH
-        # session ends the process without the shutdown save. A no-op when off.
+        # After every turn, not only at exit: a closed terminal or a dropped SSH session skips the shutdown save.
+        # A no-op when off.
         self.save_session()
 
     def run_command(self, line: str) -> bool:

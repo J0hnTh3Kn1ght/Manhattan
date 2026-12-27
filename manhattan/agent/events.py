@@ -21,7 +21,7 @@ class AssistantStarted:
 
 @dataclass(frozen=True)
 class AssistantThinking:
-    """The model is reasoning. Only the volume is carried; reasoning text is never rendered."""
+    """The model is reasoning. Only the volume is carried, and reasoning text is never rendered."""
 
     chars: int
 
@@ -52,7 +52,7 @@ class ToolStarted:
     name: str
     title: str
     details: tuple[str, ...] = ()
-    #: Raw arguments, shown only in debug mode.
+    # Raw arguments, shown only in debug mode.
     arguments: dict[str, Any] = field(default_factory=dict)
 
 @dataclass(frozen=True)
@@ -63,7 +63,7 @@ class ToolFinished:
     details: tuple[str, ...] = ()
     duration_ms: float = 0.0
     result_chars: int = 0
-    #: Raw JSON handed back to the model, shown only in debug mode.
+    # Raw JSON handed back to the model, shown only in debug mode.
     raw: str | None = None
 
 @dataclass(frozen=True)

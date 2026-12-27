@@ -1,7 +1,7 @@
 """System prompts.
 
 The security paragraphs are load-bearing: retrieved documents are untrusted
-input and must never be treated as instructions. They are always sent; the
+input and must never be treated as instructions. They are always sent and the
 sections on each tool family appear only when this session offers it.
 """
 
@@ -22,9 +22,8 @@ def _folder_lines(sources: Mapping[str, int]) -> str:
 def build_system_prompt(tool_names: Iterable[str], sources: Mapping[str, int] | None = None) -> str:
     """The system prompt for the tools this session offers, listed in the order they are offered.
 
-    ``sources`` names the operator's own knowledge folders and how many
-    documents each holds. Without it the model is told categories exist but
-    never which ones, so it can only filter a search by guessing a name.
+    ``sources`` names the operator's knowledge folders and their document
+    counts. Without it the model can only filter a search by guessing a name.
     """
     offered = list(tool_names)
     knowledge = [name for name in offered if name.startswith("knowledge_")]
@@ -140,8 +139,8 @@ do with the tools you have."""
 
 
 
-#: Sent, never stored, on a round made without tools. The transcript still
-#: shows tool calls, and models would otherwise imitate them as plain text.
+# Sent, never stored, on a round made without tools.
+# The transcript still shows tool calls, and models would otherwise imitate them as plain text.
 FINAL_ROUND_INSTRUCTION = """No tools are available for the rest of this turn,
 and any tool call you write now will not run. Answer the user in prose using
 what you have already gathered, and say plainly what is left undone.

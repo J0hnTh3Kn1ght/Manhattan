@@ -84,7 +84,7 @@ class Command:
 
 
 class UnknownCommand(LookupError):
-    """Raised when no command matches; carries close matches for the hint."""
+    """Raised when no command matches. Carries close matches for the hint."""
 
     def __init__(self, name: str, suggestions: Sequence[str] = ()) -> None:
         super().__init__(name)
@@ -238,8 +238,7 @@ def _handle_help(context: CommandContext) -> CommandResult:
 
 
 def _handle_cmd(context: CommandContext) -> CommandResult:
-    # context.raw keeps the operator's own quoting and whitespace, which the
-    # shell re-reads; the shlex-split argv has already lost both.
+    # context.raw keeps the quoting and whitespace the shell re-reads; the shlex-split argv has lost both.
     context.app.run_os_cmd(context.raw)
     return CONTINUE
 
@@ -260,8 +259,7 @@ def _handle_clear(context: CommandContext) -> CommandResult:
 def _reload_config(live: Config, fresh: Config) -> None:
     """Copy reloaded values into the live config, except the frozen keys.
 
-    Sub-objects are mutated because the transport and renderer hold references
-    to them.
+    Sub-objects are mutated because the transport and renderer hold references to them.
     """
     for name, source in config_sections(fresh).items():
         target = getattr(live, name)
@@ -669,9 +667,8 @@ def _handle_config(context: CommandContext) -> CommandResult:
     if action == "save":
         target = USER_CONFIG_FILE
 
-        # What the files say plus this session's /config set changes, against the
-        # files beneath the user file. Command-line flags and MANHATTAN_* variables
-        # last for one session and stay out.
+        # The files plus this session's /config set changes, against the files beneath the user file.
+        # Flags and MANHATTAN_* last one session and stay out.
         try:
             saved = load_files(config.source_files)
 

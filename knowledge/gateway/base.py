@@ -3,7 +3,7 @@
 :class:`KnowledgeBase` routes each request to the operator's documents
 (:class:`~knowledge.gateway.local.LocalKnowledge`) or to Grimoire
 (:class:`~knowledge.gateway.gateway.KnowledgeGateway`). Both enforce their
-own containment; this class adds no filesystem access.
+own containment. This class adds no filesystem access.
 """
 
 from __future__ import annotations
@@ -31,14 +31,10 @@ def _key_of(item: dict[str, Any]) -> tuple[str, str]:
 def _by_agreement(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """One entry per document, ordered by how many of a stage's queries found it.
 
-    The broadest stage runs one query per term, so a document that answered
-    three of them is a better match than one that answered only the first.
-    The sort is stable, so documents that agree equally keep the backend's own
-    ranking, which already put the most discriminating term first.
-
-    Collapsing the repeats here and not in the caller is what keeps the
-    interleave fair: a document left in three times would take three of one
-    source's slots and give two of them away when the duplicates were dropped.
+    The stable sort leaves documents that agree equally in the backend's own
+    ranking. Collapsing repeats here keeps the interleave fair: left in three
+    times, a document takes three of its source's slots and then loses two of
+    them to the caller's dedup.
     """
     agreement = Counter(_key_of(item) for item in items)
     unique: dict[tuple[str, str], dict[str, Any]] = {}
@@ -53,8 +49,8 @@ def _by_agreement(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def _interleave(local: list[dict[str, Any]], grimoire: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
     """Alternate between the sources, local taking the first slot, dropping repeats.
 
-    Asking Grimoire only for what local left over meant a corpus of thousands
-    of documents went unread whenever the operator's own notes filled the page.
+    Asking Grimoire only for what local left over left thousands of documents
+    unread whenever the operator's own notes filled the page.
     """
     found: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
@@ -101,9 +97,8 @@ class KnowledgeBase:
     def search(self, query: str, category: str | None = None, limit: int = DEFAULT_LIMIT) -> list[dict[str, Any]]:
         """Search every source, local first, widening the query only when nothing matched.
 
-        One provider failing never hides the other, and neither provider can
-        crowd the other out: both are asked for the whole limit and the answers
-        are interleaved.
+        One provider failing never hides the other, and neither crowds the
+        other out: both are asked for the whole limit, then interleaved.
         """
         # The same ceiling as the Grimoire path; the schema's maximum is advisory.
         limit = KnowledgeGateway._validate_limit(limit)
@@ -121,8 +116,7 @@ class KnowledgeBase:
             for attempt in stage:
                 local_hits.extend(self.local.search(attempt, category=category, limit=limit))
 
-                # Once it has failed it stays failed for this call; retrying every
-                # widening stage would just pay the timeout again.
+                # Failed once, failed for this call: retrying each stage would only pay the timeout again.
                 if grimoire_error is not None:
                     continue
 

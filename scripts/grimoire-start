@@ -61,8 +61,7 @@ else
     PYTHON="${PYTHON:-python3}"
 fi
 
-# -P keeps the working directory off sys.path, so a stray knowledge/ package
-# there cannot change the address.
+# -P keeps the working directory off sys.path, so a stray knowledge/ package there cannot change the address.
 resolved="$(
     PYTHONPATH="$ROOT" "$PYTHON" -P -c 'from knowledge.gateway.config import ALLOWED_HOST, ALLOWED_PORT
 print(ALLOWED_HOST)

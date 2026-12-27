@@ -1,6 +1,6 @@
 """Terminal approval for workspace writes.
 
-The agent reads untrusted documents; a human reading the exact diff before
+The agent reads untrusted documents. A human reading the exact diff before
 it lands is what stops an injected instruction from becoming a file.
 """
 
@@ -24,7 +24,7 @@ class ConsoleApproval:
     def __init__(self, console: Console, ui: UIConfig, renderer=None) -> None:
         self.console = console
         self.ui = ui
-        #: Its live region is dropped so the prompt is not drawn under a spinner.
+        # Its live region is dropped so the prompt is not drawn under a spinner.
         self.renderer = renderer
 
     def review(self, request: WriteRequest) -> WriteDecision:
@@ -41,7 +41,6 @@ class ConsoleApproval:
                 # The diff is on screen now, so the menu drops its third key.
                 answer = self._ask(allow_full=False)
         except (EOFError, KeyboardInterrupt):
-            # No answer is not a yes.
             self.console.print()
             return WriteDecision.deny("Interrupted; nothing was written.")
 
@@ -80,7 +79,7 @@ class ConsoleApproval:
         """Read a decision. Enter, unreadable stdin and Ctrl+C all mean no.
 
         The turn's SIGINT handler cancels instead of raising, which would leave this
-        read blocked; default handling is restored while waiting.
+        read blocked. Default handling is restored while waiting.
         """
         try:
             previous = signal(SIGINT, default_int_handler)
@@ -98,7 +97,7 @@ class ConsoleApproval:
                     pass
 
     def _read_answer(self, allow_full: bool) -> str:
-        """Print the decision keys, one per line; the third only while the full diff is unseen."""
+        """Print the decision keys, one per line. The third shows only while the full diff is unseen."""
         self._key("y", "manhattan.approve", "apply this write")
         self._key("n", "manhattan.decline", "discard it")
 

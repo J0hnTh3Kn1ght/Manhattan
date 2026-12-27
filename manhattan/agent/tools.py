@@ -1,6 +1,6 @@
 """Authorized tool dispatch.
 
-The knowledge tools are always offered; the workspace tools only when writing
+The knowledge tools are always offered, the workspace tools only when writing
 is enabled. Adds an authorization check, renderer-ready descriptions of each
 call and result, and uniform failures the model can recover from.
 """
@@ -121,7 +121,7 @@ class ToolRegistry:
         self.config = config
         self.gateway = gateway
         self._dispatcher = dispatcher
-        #: None when writing is off, so the workspace tools are never offered.
+        # None when writing is off, so the workspace tools are never offered.
         self.workspace = workspace
         self._workspace_dispatcher = WorkspaceToolDispatcher(workspace) if workspace is not None else None
         self._specs = self._build_specs()
@@ -144,11 +144,9 @@ class ToolRegistry:
     def knowledge_sources(self) -> dict[str, int]:
         """The operator's own knowledge folders and their document counts.
 
-        The local index alone. Whichever gateway already exists answers; when
-        none does the index is read directly, never through the ``dispatcher``
-        property, because the prompt is built at startup and that property
-        exists to keep the Grimoire client out of it. index_summary answers {}
-        when the index is missing, so a session that never indexed still opens.
+        The local index alone, read directly rather than through ``dispatcher``:
+        the prompt is built at startup, which is what that property defers the
+        Grimoire client out of. index_summary answers {} with no index.
         """
         gateway = self._dispatcher.gateway if self._dispatcher is not None else self.gateway
         local = gateway.local if gateway is not None else LocalKnowledge()
@@ -357,7 +355,7 @@ class ToolRegistry:
         if budget_chars is not None:
             result_limit = max(MIN_TOOL_READ_CHARS, min(result_limit, budget_chars))
 
-        # The dispatchers turn ordinary failures into {"error": ...}; only a bug reaches the handler.
+        # The dispatchers turn ordinary failures into {"error": ...}. Only a bug reaches the handler.
         try:
             payload = backend.call(name, normalized)
         except Exception as exc:  # noqa: BLE001
@@ -389,7 +387,7 @@ class ToolRegistry:
         return ToolOutcome(ok=True, content=content, presentation=self._describe_result(name, payload), duration_ms=elapsed())
 
     def _truncate_payload(self, payload: dict[str, Any], limit: int) -> str | None:
-        """Trim the free-text field to fit ``limit``, keeping valid JSON; ``None`` if impossible."""
+        """Trim the free-text field to fit ``limit``, keeping valid JSON. ``None`` if impossible."""
         trimmed = dict(payload)
         content = trimmed.get("content")
 

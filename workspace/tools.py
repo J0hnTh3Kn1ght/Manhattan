@@ -135,7 +135,7 @@ WORKSPACE_TOOLS: list[dict[str, Any]] = [
 
 
 class WorkspaceToolDispatcher:
-    """Answers with a payload, ``{"error": ...}`` for ordinary failures; never raises them."""
+    """Answers with a payload, ``{"error": ...}`` for ordinary failures. Never raises them."""
 
     def __init__(self, workspace: Workspace | None = None) -> None:
         self.workspace = workspace if workspace is not None else Workspace()

@@ -43,7 +43,7 @@ class DocumentHTMLParser(HTMLParser):
     real READMEs have void and unbalanced tags a depth counter cannot survive.
     """
 
-    #: Never closed, so never stacked.
+    # Never closed, so never stacked.
     _VOID_TAGS = frozenset({"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"})
 
     _BLOCK_TAGS = {
@@ -201,8 +201,7 @@ class DocumentHTMLParser(HTMLParser):
             self._segments.append((True, data))
             return
 
-        # Collapse whitespace, but keep a whitespace-only node as the space
-        # between two inline elements.
+        # Collapse whitespace, but keep a whitespace-only node: it is the space between two inline elements.
         normalized = sub(r"[ \t\r\n]+", " ", data)
 
         if normalized.strip():
@@ -376,7 +375,7 @@ class KnowledgeGateway:
 
     @staticmethod
     def _require_document_type(path: str) -> str:
-        """Enforce the document allowlist on the local fast path; returns the suffix."""
+        """Enforce the document allowlist on the local fast path and return the suffix."""
         suffix = PurePosixPath(path.replace("\\", "/")).suffix.lower()
 
         if suffix not in DOCUMENT_EXTENSIONS:
@@ -407,8 +406,7 @@ class KnowledgeGateway:
         if not isinstance(snippet, str):
             return None
 
-        # Strip <mark> before unescaping: unescaping first would turn a document's
-        # own "&lt;script&gt;" into a tag and delete the payload.
+        # Strip <mark> before unescaping: the other order turns a document's own "&lt;script&gt;" into a tag and deletes the payload.
         snippet = sub(r"</?mark\b[^>]*>", "", snippet, flags=IGNORECASE)
 
         snippet = unescape(snippet)

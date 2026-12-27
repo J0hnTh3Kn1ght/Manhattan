@@ -1,7 +1,7 @@
 """Write approval.
 
 Every write is proposed as a :class:`WriteRequest` and reaches disk only if
-an :class:`ApprovalPolicy` allows it. The agent reads untrusted documents;
+an :class:`ApprovalPolicy` allows it. The agent reads untrusted documents, and
 a human reading the diff is what breaks the chain from injected text to file.
 """
 
@@ -20,7 +20,7 @@ class WriteRequest:
     project: str
     path: str
     content: str
-    #: None when the file would be created.
+    # None when the file would be created.
     previous: str | None = None
     _diffs: dict[int, tuple[str, ...]] = field(default_factory=dict, init=False, repr=False, compare=False)
 

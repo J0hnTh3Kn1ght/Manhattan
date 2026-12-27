@@ -1,7 +1,6 @@
 """Model transport for llama-server's ``/v1/chat/completions`` endpoint.
 
-Turns a request into a stream of :class:`StreamDelta`; no orchestration and
-no conversation state.
+Turns a request into a stream of :class:`StreamDelta`
 """
 
 from __future__ import annotations
@@ -26,7 +25,7 @@ from .errors import ContextOverflow, ManhattanError, ProtocolError, RequestRejec
 @dataclass(frozen=True)
 class StreamDelta:
     content: str = ""
-    #: Never rendered; carried so activity can be reported.
+    # Never rendered; carried so activity can be reported.
     reasoning: str = ""
     tool_call_deltas: tuple[dict[str, Any], ...] = ()
     finish_reason: str | None = None
@@ -172,7 +171,7 @@ def delta_from_chunk(chunk: dict[str, Any]) -> StreamDelta:
     finish_reason = choice.get("finish_reason")
     finish_reason = finish_reason if isinstance(finish_reason, str) else None
 
-    # Streaming responses use `delta`; some builds send a final `message`.
+    # Streaming responses use `delta` and some builds send a final `message`.
     payload = choice.get("delta")
 
     if not isinstance(payload, dict):
@@ -227,8 +226,7 @@ class LlamaServerClient:
 
         if tools:
             payload["tools"] = tools
-            # parallel_tool_calls is left to llama-server, which allows several
-            # calls per round when the model's chat template supports them.
+            # parallel_tool_calls is left to llama-server, which allows several per round when the chat template supports them.
             payload["tool_choice"] = "auto" if allow_tools else "none"
 
         return payload
@@ -273,8 +271,8 @@ class LlamaServerClient:
             try:
                 raw_line = response.readline()
             except Exception as exc:  # noqa: BLE001 - see below
-                # Cancelling closes the socket mid-read, which http.client can surface
-                # as almost any exception; after cancel() all of them mean an orderly stop.
+                # Cancelling closes the socket mid-read, which http.client can surface as almost anything.
+                # After cancel() all mean a clean stop.
                 if cancellation is not None and cancellation.cancelled:
                     raise TurnCancelled() from exc
 
@@ -316,8 +314,7 @@ class LlamaServerClient:
 
             with urlopen(request, timeout=self.config.connect_timeout) as response:
                 data = loads(response.read(1_000_000).decode("utf-8"))
-        # OSError covers URLError, HTTPError and timeouts; HTTPException a listener
-        # that is not llama-server, such as another service on the port.
+        # OSError covers URLError, HTTPError and timeouts; HTTPException a listener that is not llama-server.
         except (OSError, HTTPException) as exc:
             return ServerInfo(reachable=False, error=str(getattr(exc, "reason", exc)) or type(exc).__name__)
         # Undecodable bytes and invalid JSON are both ValueErrors.

@@ -3,7 +3,7 @@
 Invariants that are not configurable at runtime: the model transport only
 reaches loopback, and the model only calls the authorized tools.
 
-``write_file`` stays forbidden because a general write primitive is refused;
+``write_file`` stays forbidden because a general write primitive is refused.
 ``workspace_write`` is scoped to ``projects/`` and approved diff by diff.
 """
 

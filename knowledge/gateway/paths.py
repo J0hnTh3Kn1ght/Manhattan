@@ -20,11 +20,9 @@ def resolve_document(source_root: Path, path: str, *, allowed_extensions: frozen
 def read_document(candidate: Path, label: str, *, decoder: Callable[[bytes], str] | None = None) -> str:
     """Read a resolved document as UTF-8, refusing anything past the size bound.
 
-    Source trees hold multi-megabyte binaries; one read must not load them.
-
-    ``decoder`` replaces the strict read for a format that carries its own
-    encoding, such as a saved page, so the size bound and the refusals stay
-    in one place instead of being restated by each caller that needs one.
+    Source trees hold multi-megabyte binaries, and one read must not load them.
+    ``decoder`` replaces the strict read for a format carrying its own
+    encoding, keeping the bound and the refusals in one place.
     """
     try:
         size = candidate.stat().st_size

@@ -1,8 +1,7 @@
 # Manhattan shared terminal presentation.
 #
-# POSIX sh. Source this file; do not execute it. The palette matches the
-# agent CLI. Colour turns off when stdout is not a terminal, TERM is dumb,
-# NO_COLOR is set, or MANHATTAN_COLOR=0.
+# POSIX sh. Source this file; do not execute it. The palette matches the agent CLI.
+# Colour turns off when stdout is not a terminal, TERM is dumb, NO_COLOR is set, or MANHATTAN_COLOR=0.
 
 # ---------------------------------------------------------------------------
 # Palette
@@ -79,8 +78,7 @@ fi
 # ---------------------------------------------------------------------------
 # Status marks
 #
-# Literal characters, because dash's printf does not understand \xNN.
-# A non-UTF-8 locale falls back to ASCII.
+# Literal characters, because dash's printf does not understand \xNN. A non-UTF-8 locale falls back to ASCII.
 # ---------------------------------------------------------------------------
 
 _mh_charmap="$(locale charmap 2>/dev/null || printf 'ANSI_X3.4-1968')"

@@ -1,6 +1,6 @@
 """Terminal rendering, a pure consumer of :mod:`manhattan.agent.events`.
 
-Completed Markdown blocks are printed once and scroll away; only the
+Completed Markdown blocks are printed once and scroll away. Only the
 unfinished tail sits in a small live region.
 """
 
@@ -109,7 +109,7 @@ class WorkingIndicator:
 
 @dataclass
 class HardwareLine:
-    """Re-read on every refresh of the live region; the monitor caches between samples."""
+    """Re-read on every refresh of the live region. The monitor caches between samples."""
 
     monitor: HardwareMonitor
     settings: HardwareConfig

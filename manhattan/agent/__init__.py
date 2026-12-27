@@ -1,6 +1,6 @@
 """Manhattan agent core: conversation, model transport, tools and the loop.
 
-Front-end independent; it never imports terminal code.
+Front-end independent. It never imports terminal code.
 """
 
 from __future__ import annotations

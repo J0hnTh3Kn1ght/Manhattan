@@ -45,9 +45,7 @@ class IndexStats:
     documents: int
     skipped: int
 
-    #: Extensions the walk reached and the index does not take, commonest
-    #: first, so the operator is told what a folder lost instead of reading a
-    #: document count that silently omits it.
+    # Extensions the walk reached and the index refused, commonest first, so a document count cannot silently omit most of a folder.
     unsupported: tuple[tuple[str, int], ...] = ()
 
     @property
@@ -105,8 +103,7 @@ def _indexable_text(path: Path, raw: str) -> tuple[str, str]:
 def _snippet(text: str, query: str) -> str:
     """A short window around the first query term found."""
     flat = sub(r"\s+", " ", text).strip()
-    # Not terms_of: those are folded, and the raw spelling is what finds an
-    # accented body on the first pass, before the folded fallback below.
+    # Not terms_of: those are folded, and the raw spelling is what matches an accented body on the first pass.
     terms = [t for t in split(r"\W+", query) if len(t) >= MIN_TERM_CHARS]
     # Lowercased once; the body can be 200k characters.
     lowered = flat.lower()
@@ -118,19 +115,13 @@ def _snippet(text: str, query: str) -> str:
         if position >= 0:
             break
 
-    # Folding a 200k body costs about 10ms, and a row matched on its title or
-    # by prefix expansion reaches here routinely, so the work is skipped
-    # unless an accent is what could have hidden the term.
+    # Folding a 200k body costs ~10ms and rows matched on title reach here routinely, so it is skipped unless an accent could be what hid the term.
     if position < 0 and not (lowered.isascii() and query.isascii()):
-        # The index folds accents, so "configuracao" matches a body that reads
-        # "Configuração" and the raw search above finds nothing to point at.
-        # Folding lines them up; the slice still comes from the original text,
-        # so the snippet keeps its accents.
+        # "configuracao" matches a body reading "Configuração", which the raw search cannot point at.
+        # The slice still comes from the original text.
         folded = fold(lowered)
 
-        # Only when folding was length-preserving, as it is for any precomposed
-        # letter. A ligature expands, and the offsets would no longer be the
-        # body's own.
+        # Length-preserving only: a ligature expands and the offsets would no longer be the body's.
         if len(folded) == len(lowered):
             for term in terms:
                 position = folded.find(fold(term.lower()))
@@ -304,7 +295,6 @@ class LocalKnowledge:
 
                 for file in self._walk(source_root):
                     if not self._indexable(file):
-                        # Grouped by type: one line naming .ps1 is actionable, a list of paths is not.
                         unsupported[file.suffix.lower() or file.name] += 1
                         continue
 
@@ -358,7 +348,7 @@ class LocalKnowledge:
     # ------------------------------------------------------------------
 
     def search(self, query: str, category: str | None = None, limit: int = 5) -> list[dict[str, Any]]:
-        """Full-text search; ``category`` selects one source. ``[]`` when nothing is indexed."""
+        """Full-text search, where ``category`` selects one source. ``[]`` when nothing is indexed."""
         if not self.indexed:
             return []
 
@@ -409,6 +399,5 @@ class LocalKnowledge:
         if candidate.suffix.lower() not in LOCAL_MARKUP_EXTENSIONS:
             return read_document(candidate, f"{source}:{path}")
 
-        # A saved page declares its own encoding, and is served as the text
-        # the index matched rather than as markup.
+        # Served as the text the index matched, not as markup.
         return read_document(candidate, f"{source}:{path}", decoder=lambda raw: text_of(decode(raw))[1])

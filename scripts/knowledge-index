@@ -1,6 +1,6 @@
 #!/bin/sh
-# Rebuild Manhattan's knowledge indexes: local documents in knowledge/<folder>/
-# (indexed by Manhattan) and the Grimoire corpus (indexed by Grimoire).
+# Rebuild Manhattan's knowledge indexes.
+# Manhattan indexes local documents in knowledge/<folder>/, Grimoire indexes its own corpus.
 # Nothing indexes automatically, and the agent cannot.
 set -eu
 
@@ -81,9 +81,9 @@ if [ "$SOURCE" = "both" ] || [ "$SOURCE" = "local" ]; then
     mh_blank
     mh_step "Indexing your documents..."
 
-    # Named here when this run adds or drops a folder. A running session lists
-    # the folders it saw at startup, so only a change to that set leaves the
-    # agent out of step; a folder gaining documents does not.
+    # Named here when this run adds or drops a folder.
+    # A running session lists the folders it saw at startup, so only a change to that set leaves the agent out of step;
+    # a folder gaining documents does not.
     CHANGED_FOLDERS="$(mktemp)"
 
     # -P keeps the working directory off sys.path; see grimoire-start.
@@ -107,8 +107,7 @@ summary = local.index_summary()
 for name, count in sorted(summary.items()):
     print(f"    {name}: {count}")
 
-# A document count alone reads as success even when most of a folder was
-# passed over, so say what was left out and what type it was.
+# A document count alone reads as success even when most of a folder was passed over, so say what was left out and what type it was.
 if stats.unsupported:
     named = 6
     shown = ", ".join(f"{suffix} ({count})" for suffix, count in stats.unsupported[:named])

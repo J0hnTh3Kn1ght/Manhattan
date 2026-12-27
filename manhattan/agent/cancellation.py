@@ -1,8 +1,8 @@
 """Cooperative cancellation for a single agent turn.
 
-A flag is checked at every safe point, and *closers* registered by the
-transport close a blocked socket read so cancellation takes effect at once
-instead of at the next token.
+A flag checked at every safe point. Closers registered by the transport
+break a blocked socket read, so cancellation lands at once rather than at
+the next token.
 """
 
 from __future__ import annotations

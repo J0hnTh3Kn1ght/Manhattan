@@ -77,7 +77,7 @@ class SessionStore:
         return self.config.session_dir / f"{self.session_id}.json"
 
     def saved_sessions(self) -> list[Path]:
-        """Session files already on disk, oldest first; names are timestamped."""
+        """Session files already on disk, oldest first. Names are timestamped."""
         directory = self.config.session_dir
 
         if not directory.exists():
@@ -93,7 +93,7 @@ class SessionStore:
         return data.get("messages", []) if isinstance(data, dict) else []
 
     def save(self, conversation: Conversation) -> SessionRecord | None:
-        """Write the conversation snapshot; ``None`` when disabled or empty."""
+        """Write the conversation snapshot. ``None`` when disabled or empty."""
         if not self.config.persist_session:
             return None
 

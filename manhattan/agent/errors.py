@@ -1,6 +1,6 @@
 """Agent-layer exceptions.
 
-``message`` is shown to the operator; ``detail`` only in debug mode.
+``message`` is shown to the operator, ``detail`` only in debug mode.
 """
 
 from __future__ import annotations

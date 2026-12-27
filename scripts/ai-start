@@ -14,8 +14,8 @@ ROOT="$(CDPATH='' cd -- "$(dirname -- "$SELF")/.." && pwd)"
 
 CONFIG="$ROOT/config/profiles.conf"
 
-# Seconds to wait for the model to become ready. Reading a 17 GB model from a
-# cold page cache takes a little over two minutes, so the ceiling sits above it.
+# Seconds to wait for the model to become ready.
+# Reading a 17 GB model from a cold page cache takes a little over two minutes, so the ceiling sits above it.
 READY_TIMEOUT="${MANHATTAN_READY_TIMEOUT:-300}"
 
 
@@ -88,8 +88,7 @@ fi
 
 
 
-# The unit stores an absolute ExecStart, so a moved checkout could start a
-# different copy of the project.
+# The unit stores an absolute ExecStart, so a moved checkout could start a different copy of the project.
 check_unit_path() {
     unit_path="$(
         systemctl --user show -p ExecStart --value "$SERVICE" 2>/dev/null |
@@ -132,8 +131,8 @@ probe_health() {
 
 
 
-# The service log since this start. One second of slack, so a line written in
-# the same second as the start is not missed. $1 bounds it to the last N lines.
+# The service log since this start. One second of slack, so a line written in the same second as the start is not missed.
+# $1 bounds it to the last N lines.
 journal_since_start() {
     if [ -n "${1:-}" ]; then
         journalctl --user -u "$SERVICE" --since "@$(( started - 1 ))" --no-pager -o cat -n "$1" 2>/dev/null || printf ''
@@ -144,13 +143,10 @@ journal_since_start() {
 
 
 
-# Markers llama-server prints on the way up, newest stage first. They are
-# SRV_INF messages, which the default verbosity emits. The leading colon keeps
-# ": loading model" off the function name in the log prefix and away from
-# "unloading model".
+# Markers llama-server prints on the way up, newest stage first. They are SRV_INF messages, which the default verbosity emits.
+# The leading colon keeps ": loading model" off the function name in the log prefix and away from "unloading model".
 #
-# Reading the weights logs nothing at all, so through that stretch the elapsed
-# counter, not a marker, is what shows the server is alive.
+# Reading the weights logs nothing at all, so through that stretch the elapsed counter, not a marker, shows the server is alive.
 phase_of() {
     case "$1" in
         *"listening on"*) printf 'listening' ;;
@@ -184,8 +180,7 @@ fi
 
 
 
-# Finish the stage line before anything else writes, so a warning never lands
-# in the middle of it.
+# Finish the stage line before anything else writes, so a warning never lands in the middle of it.
 close_line() {
     if [ "$LINE_OPEN" = 1 ]; then
         printf '\n'
@@ -195,9 +190,8 @@ close_line() {
 
 
 
-# On a terminal the stage line is rewritten in place, so the seconds visibly
-# tick through the silent stretch. Piped output gets one line per stage
-# instead, which keeps a log or a test readable.
+# On a terminal the stage line is rewritten in place, so the seconds visibly tick through the silent stretch.
+# Piped output gets one line per stage instead, which keeps a log or a test readable.
 draw_phase() {
     if [ "$TTY_OUT" = 1 ]; then
         printf '\r  %s%s%s %-30s %s%ss%s\033[K' \
@@ -266,8 +260,7 @@ if command -v journalctl >/dev/null 2>&1; then
 else
     USE_JOURNAL=0
 
-    # Every log line comes from the journal, so --verbose has nothing to show
-    # and would otherwise look like a server that printed nothing.
+    # Every log line comes from the journal. Without this, --verbose would look like a server that printed nothing.
     if [ "$VERBOSE" = 1 ]; then
         mh_warn "No journalctl here, so --verbose has no log to follow."
         mh_note "Loading progress is still reported, without the server's own lines."

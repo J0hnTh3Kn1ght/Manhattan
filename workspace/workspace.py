@@ -5,7 +5,7 @@ secrets and binaries, go through an :class:`ApprovalPolicy`, and keep the
 previous version. Nothing here executes anything.
 
 ``.git`` is excluded because its hooks run on later, unrelated commands that
-no one reviews; other code the operator may run is covered by the diff.
+no one reviews. Other code the operator may run is covered by the diff.
 """
 
 from __future__ import annotations
@@ -119,8 +119,8 @@ def _clip_line(line: str) -> str:
 def _entry_chars(entry: dict[str, Any]) -> int:
     """What one match costs in the serialized result.
 
-    The 48 covers the four key names, their quoting and the separators, which
-    together outweigh a short path and must not be left out of the budget.
+    The 48 covers the key names, quoting and separators, which outweigh a
+    short path.
     """
     return sum(len(str(value)) for value in entry.values()) + 48
 
@@ -177,9 +177,9 @@ def _apply_edits(original: str, edits: Any) -> str:
 class Workspace:
     def __init__(self, root: Path | None = None, approval: ApprovalPolicy | None = None) -> None:
         self.root = (root or WORKSPACE_DIR).resolve()
-        #: Default deny: a front-end without a policy gets no writes.
+        # Default deny: a front-end without a policy gets no writes.
         self.approval: ApprovalPolicy = approval or DenyAll()
-        #: ``project/path`` of every file saved this turn, in order.
+        # ``project/path`` of every file saved this turn, in order.
         self.turn_writes: list[str] = []
 
     # ------------------------------------------------------------------
@@ -238,12 +238,12 @@ class Workspace:
         """Every file under ``root``, as ``(path, path relative to root, may the agent touch it)``.
 
         Breadth first, so a caller that stops early loses the deepest files
-        rather than whole top-level folders. Listing and searching share this
-        walk, so neither can reach a file the other cannot.
+        rather than whole top-level folders. Listing and searching share it, so
+        neither reaches a file the other cannot.
 
-        Refused files are yielded too, marked false. Filtering them here would
-        hide them from a caller that bounds its own work by what it has seen,
-        and a directory of images would then be walked to the end for free.
+        Refused files are yielded too, marked false: filtered out here they are
+        invisible to a caller bounding its work, and a directory of images gets
+        walked to the end for free.
         """
         pending = deque([root])
 
@@ -301,8 +301,7 @@ class Workspace:
         """Find a literal string in project text, reaching exactly what reading reaches.
 
         Literal, never a pattern: a model-supplied regular expression could
-        backtrack for seconds inside the agent process, and what a reader looks
-        for is almost always literal text anyway.
+        backtrack for seconds inside the agent process.
         """
         if not isinstance(query, str):
             raise WorkspaceRefused("query must be a string.")
@@ -327,14 +326,11 @@ class Workspace:
         for root in roots:
             for path, relative, permitted in self._walk_files(root):
                 if scanned >= MAX_SEARCH_FILES or _search_is_full(matches, payload_chars):
-                    # Reaching another file with the budget already spent is
-                    # what proves something was left unsearched.
+                    # Another file with the budget spent is the proof that something went unsearched.
                     truncated = True
                     break
 
-                # Counted before the read and whether or not the file is one
-                # the agent may touch: a tree of images costs a walk step each,
-                # and a budget of files it could open would never bound it.
+                # Counted before the read, and whether or not the agent may touch the file: openable files alone never bound a tree of images.
                 scanned += 1
 
                 if not permitted:
@@ -356,8 +352,7 @@ class Workspace:
                     if comparable not in (line if case_sensitive else line.lower()):
                         continue
 
-                    # Checked before appending, not after: a search whose last
-                    # match lands exactly on the ceiling left nothing behind.
+                    # Before appending, not after: a last match landing exactly on the ceiling left nothing behind.
                     if _search_is_full(matches, payload_chars):
                         truncated = True
                         break
@@ -407,7 +402,7 @@ class Workspace:
         return root.name, str(relative), candidate
 
     def _prepare(self, project: str, path: str, content: str) -> tuple[WriteRequest, Path]:
-        """Resolve once and build the request; never repeated after approval."""
+        """Resolve once and build the request. Never repeated after approval."""
         if not isinstance(content, str):
             raise ValueError("content must be a string.")
 
@@ -433,7 +428,7 @@ class Workspace:
         return (WriteRequest(project=project, path=path, content=content, previous=previous), candidate)
 
     def write(self, project: str, path: str, content: str) -> WriteResult:
-        """Propose a write and perform it if approved; raises :class:`WriteDenied` otherwise."""
+        """Propose a write and perform it if approved. Raises :class:`WriteDenied` otherwise."""
         if len(self.turn_writes) >= MAX_WRITES_PER_TURN:
             raise WorkspaceRefused(f"Write limit for this turn reached ({MAX_WRITES_PER_TURN}).")
 
@@ -463,7 +458,7 @@ class Workspace:
     def edit(self, project: str, path: str, edits: Any) -> WriteResult:
         """Apply targeted edits to an existing file, then write it like any other change.
 
-        Only an existing file is edited; a new file goes through :meth:`write`.
+        Only an existing file is edited. A new file goes through :meth:`write`.
         The edits are resolved to final content and handed to :meth:`write`, so
         the diff, approval, race check and backup are exactly the same.
         """

@@ -10,8 +10,7 @@ from os import environ
 from re import ASCII, fullmatch
 from pathlib import Path, PurePosixPath
 
-#: Input history, transcripts, workspace backups and the knowledge index.
-#: MANHATTAN_STATE_DIR moves all of them at once.
+# Input history, transcripts, workspace backups and the knowledge index. MANHATTAN_STATE_DIR moves all of them at once.
 STATE_DIR = Path(environ.get("MANHATTAN_STATE_DIR", "").strip() or Path.home() / ".local" / "state" / "manhattan").expanduser()
 
 
@@ -28,7 +27,7 @@ class UnsafePath(ValueError):
 def validate_segment_name(value: str, *, label: str = "name", strip: bool = True, allow_leading_dot: bool = True) -> str:
     """Validate a single directory name: a knowledge source or a project.
 
-    ``strip`` tolerates padding; the workspace disables it so a listed project
+    ``strip`` tolerates padding. The workspace disables it so a listed project
     name is always one that can be opened.
     """
     if not isinstance(value, str):
@@ -65,8 +64,7 @@ def validate_relative_path(path: str) -> PurePosixPath:
     if len(path) > 2048:
         raise ValueError("path exceeds the maximum length of 2048 characters.")
 
-    # Shown in the write-approval prompt: control, format and separator
-    # characters could forge lines or disguise the filename there.
+    # Shown in the write-approval prompt, where control, format and separator characters could forge a line or disguise the name.
     if not path.isprintable():
         raise ValueError("path contains a control or invisible character.")
 
@@ -105,8 +103,7 @@ def resolve_within(root: Path, path: str, *, allowed_extensions: frozenset[str] 
         if relative.suffix.lower() not in allowed_extensions:
             raise error(f"Not an allowed file type. Allowed: {', '.join(sorted(allowed_extensions))}.")
 
-    # Each component is checked, so a link anywhere on the path is caught. With
-    # links and ".." refused, the walked path is already the real one.
+    # Every component is checked, so a link anywhere is caught. With links and ".." refused, the walked path is already the real one.
     probe = root.resolve()
 
     try:

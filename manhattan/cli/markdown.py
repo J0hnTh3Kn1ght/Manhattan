@@ -1,7 +1,7 @@
 """Incremental Markdown block splitting.
 
 Text accumulates until a safe boundary (a blank line outside a fence, or a
-fence's closing delimiter); completed blocks are printed once and only the
+fence's closing delimiter). Completed blocks are printed once and only the
 unfinished tail is redrawn, as plain text.
 """
 
