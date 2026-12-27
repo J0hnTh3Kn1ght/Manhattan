@@ -39,11 +39,7 @@ Writing is not executing. The agent cannot run what it just wrote, cannot run an
 
 One key per line, deliberately. `y` applies it, `n` discards it, `d` prints the whole diff and then asks again with only `y` and `n` left. Anything else declines, including Enter on an empty line, because no answer is not a yes.
 
-The three keys are separate theme entries (`manhattan.approve`, `manhattan.decline`, `manhattan.inspect`), green, red and yellow out of the box, and you can recolour them under `[ui.theme]` in [`config/agent.toml`](../config/).
-
-The reason this gate exists at all is narrower than "safety" in general. The agent reads untrusted documents, from a corpus that includes material about injecting instructions into tools like this one. A human reading the exact diff before it lands is the thing that breaks the chain from injected text to a file on your disk. Everything else in this directory is defence in depth. This is the actual mechanism.
-
-`ui.diff_preview_lines` controls how much of the diff you see before the question, 40 lines by default. `d` always shows all of it.
+The three keys are separate theme entries (`manhattan.approve`, `manhattan.decline`, `manhattan.inspect`), green, red and yellow out of the box, and you can recolour them under `[ui.theme]` in [`config/agent.toml`](../config/). `ui.diff_preview_lines` controls how much of the diff you see before the question, 40 lines by default. `d` always shows all of it.
 
 ## What it never touches
 
