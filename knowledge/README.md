@@ -144,4 +144,4 @@ You can search it yourself without going through the model at all:
 
 `gateway/` and `offensive-security/` are excluded from being treated as note folders, for the obvious reason that one is this code and the other is Grimoire's own clone.
 
-`offensive-security/grimoire/` is [Grimoire](https://github.com/PentHertz/grimoire) itself, vendored third-party code by [@PentHertz](https://github.com/PentHertz) and Sébastien Dudek, under MIT. It is not ours to edit.
+`offensive-security/grimoire/` is [Grimoire](https://github.com/PentHertz/grimoire) itself, by [@PentHertz](https://github.com/PentHertz) and Sébastien Dudek, under MIT. Setup clones it from upstream rather than shipping a copy. It is not ours to edit.

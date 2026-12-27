@@ -44,6 +44,7 @@ docs/                   this page, and the images the README uses
 | --- | --- |
 | `pathguard.py` | The single path resolver every filesystem boundary goes through. Refuses traversal, control characters and symlinks. Also owns the state directory everything writes under |
 | `pyproject.toml` | Dependencies and packaging |
+| `LICENSE` | MIT |
 | `README.md` | What the project is, and where to read the rest |
 
 `pathguard.py` sitting at the root rather than inside a package is on purpose. Three independent boundaries use it, `knowledge/gateway/`, `workspace/` and the CLI, and none of them should have to import another to get a safe path.
@@ -108,7 +109,7 @@ The read-only knowledge boundary, and your own notes. Read [`knowledge/README.md
 | `config.py` | Grimoire's location, the document policy and every limit |
 | `errors.py` | Exceptions, shared by both providers |
 
-**The note folders.** Every other subdirectory of `knowledge/` is one of yours, and its name is the source the agent cites. The ones that ship (`c`, `go`, `python`, `rust`, `shell`, `powershell`, `typescript`, `programming`, `security`, `tools`, `repos`) are empty placeholders. Delete the ones you do not want.
+**The note folders.** Every other subdirectory of `knowledge/` is one of yours, and its name is the source the agent cites. The ten that ship (`c`, `go`, `python`, `rust`, `shell`, `powershell`, `typescript`, `programming`, `security`, `repos`) are empty placeholders. Delete the ones you do not want.
 
 `gateway/` and `offensive-security/` are excluded from being read as note folders, since one is this code and the other is Grimoire's clone.
 
@@ -181,7 +182,7 @@ None of these are in the repository. `manhattan-setup` makes them, and deleting 
 | `~/.config/manhattan/agent.toml` | Your overrides, once `/config save` writes it |
 | `~/.local/share/grimoire/` | Grimoire's corpus, `custom/` and `sources.yaml` |
 
-`knowledge/offensive-security/grimoire/` is [Grimoire](https://github.com/PentHertz/grimoire), vendored third-party code by [@PentHertz](https://github.com/PentHertz) and Sébastien Dudek, under MIT. It is not ours to modify, and every script in this project skips it.
+`knowledge/offensive-security/grimoire/` is [Grimoire](https://github.com/PentHertz/grimoire), by [@PentHertz](https://github.com/PentHertz) and Sébastien Dudek, under MIT. Setup clones it from upstream, so it is never redistributed here. It is not ours to modify, and every script in this project skips it.
 
 ## How the layers depend on each other
 

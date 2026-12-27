@@ -113,7 +113,7 @@ The technical detail lives next to the code it describes, so you read it in the 
 
 ## Credits
 
-Big thanks to [@PentHertz](https://github.com/PentHertz) and Sébastien Dudek for [Grimoire](https://github.com/PentHertz/grimoire), the offline security corpus and server that Manhattan's whole knowledge side is built on. It is vendored here under MIT, unmodified, and it is the reason this project had a real library on day one instead of six months in. Go give it a star.
+Big thanks to [@PentHertz](https://github.com/PentHertz) and Sébastien Dudek for [Grimoire](https://github.com/PentHertz/grimoire), the offline security corpus and server that Manhattan's whole knowledge side is built on. Setup installs it from upstream under MIT, unmodified, and it is the reason this project had a real library on day one instead of six months in. Go give it a star.
 
 Thanks also to [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp), which does every bit of the actual inference.
 
