@@ -11,53 +11,52 @@
   <img src="docs/doctor-Manhattan.jpg" alt="Dr. Manhattan" width="320"><br>
 </p>
 
+<p align="center">
+  <a href="https://github.com/J0hnTh3Kn1ght/Manhattan-AI/stargazers"><img src="https://img.shields.io/github/stars/J0hnTh3Kn1ght/Manhattan-AI?style=flat&color=00afff&labelColor=161616" alt="Stars"></a>
+  <img src="https://img.shields.io/badge/version-0.2.0-00afff?labelColor=161616" alt="Version 0.2.0">
+  <img src="https://img.shields.io/badge/python-3.11%2B-00afff?labelColor=161616" alt="Python 3.11+">
+  <img src="https://img.shields.io/badge/platform-Linux-00afff?labelColor=161616" alt="Linux">
+  <img src="https://img.shields.io/badge/inference-llama.cpp-00afff?labelColor=161616" alt="llama.cpp">
+  <img src="https://img.shields.io/badge/runs-100%25%20local-00afff?labelColor=161616" alt="100% local">
+</p>
+
 ---
 
 ## Contents
 
-- [Purpose](#purpose)
+- [About](#about)
 - [Quick start](#quick-start)
 - [Philosophy](#philosophy)
 - [Requirements](#requirements)
-- [Installation](#installation)
-- [Running](#running)
-- [Models](#models)
-- [Knowledge base](#knowledge-base)
-- [Writing files](#writing-files)
-- [Agent commands](#agent-commands)
-- [Configuration](#configuration)
-- [Backups](#backups)
-- [Security model](#security-model)
-- [Project layout](#project-layout)
-- [Troubleshooting](#troubleshooting)
+- [Documentation](#documentation)
 - [Disclaimer](#disclaimer)
 
 ---
 
-## Purpose
+## About
 
-Manhattan is a terminal agent that runs entirely on your own hardware. A
-local `llama-server` does the inference, a local knowledge base supplies the
-reference material, and the agent works on your code through a narrow,
-human-approved write path.
+**Manhattan is a terminal AI agent that runs entirely on your own machine.** No API key, no account, no request leaving the box. A local `llama-server` does the thinking, an offline library of security references and your own notes supply the facts, and the agent edits your code through a write path that stops and asks you first.
 
-It is built for technical work that should not leave the machine: security
-research, reverse engineering, private codebases and offline environments.
+It was built for legitimate cybersecurity work, and built so that work does not get stonewalled halfway through a question. Security research, reverse engineering, a private codebase, exploit development, a lab with no route out. The model is yours and it runs on your hardware, so there is no remote policy layer sitting between you and it, deciding which half of your job it is comfortable with.
 
-Because the model runs locally, no remote policy layer sits between you and
-it. The model you choose answers security questions directly, without a
-vendor's content gate getting in the way of legitimate research. Operating
-within the law and your authorization is your responsibility.
+> [!WARNING]
+> Nothing here is permission to do anything. Manhattan does not filter what you ask it, which is the point and also the catch. You are responsible for every command you run and every target you touch, and "the model suggested it" has never been a defence. Test what you own or what you have written authorization to test, keep that authorization somewhere you can find it again, and if you are unsure whether something is in scope, treat it as out of scope. Use this to learn, to defend, and to break things that belong to you.
 
-- **Local inference** through llama.cpp, accelerated with Vulkan on AMD,
-Intel and NVIDIA GPUs, or on the CPU.
+### What it does
 
-- **Retrieval** over a curated security corpus (Grimoire) and your own
-notes, through a read-only gateway.
+- **Runs a local model.** llama.cpp underneath, accelerated with Vulkan on AMD, Intel and NVIDIA, or plain CPU if you have no GPU. Any GGUF on Hugging Face will do, and five presets are one command away.
 
-- **Code work** inside `projects/`, where every change is shown as a diff and
-written only after you approve it — and where almost everything about the
-write path is yours to tune. See [Writing files](#writing-files).
+- **Searches an offline knowledge base.** A curated cybersecurity corpus (HackTricks, PayloadsAllTheThings, the OWASP guides) sitting next to whatever notes you drop into `knowledge/`. Read-only, and every answer says which document it came from.
+
+- **Writes code, once you say yes.** It reads, searches and edits inside `projects/`, shows you the exact diff, and waits for a keystroke. The previous version is kept either way.
+
+### What it is not
+
+- **Not a wrapper around a hosted API.** There is no remote endpoint to point it at. The code refuses anything that is not loopback, at startup.
+
+- **Not a shell.** The agent cannot run a command, open a socket or touch git. That is not a setting you could flip. There is no code path for it.
+
+- **Not a fire and forget coding bot.** You see every diff before it lands, one at a time, and reflexively hammering a key will not approve anything.
 
 ## Quick start
 
@@ -67,381 +66,44 @@ scripts/manhattan-setup     # install everything, then start the model server
 manhattan-agent             # open the agent
 ```
 
-That is the whole path from nothing to a working agent. Everything below
-explains what each piece does and how to change it.
+That really is the whole path from nothing to a working agent. One command installs the system packages, the Python environment, llama.cpp, a 17 GB model, the knowledge server and a systemd user service, then waits for the model to come up. Give it a while on the first run, since most of that time is a download.
+
+Already installed and just want it running again? [`scripts/`](scripts/) has the short version.
 
 ## Philosophy
 
-- **Nothing leaves the machine.** No telemetry, no analytics, no remote API.
-The model endpoint is refused unless it is a loopback address.
+Most of this comes from one stubborn idea. A tool that reads your private code and your unpublished research should not need anyone's permission to run, and should not be reporting back to anyone either. The rest is downstream of that.
 
-- **Capabilities are explicit.** The agent has a fixed set of tools and no way
-to gain another through configuration. There is no shell, no network tool and
-no command execution.
+**You should be responsible for what you write, and always in control.** The agent reads documents, and a fair amount of that material is about getting instructions into a tool exactly like this one. A model cannot reliably tell a document that *describes* an attack from one that is *performing* it. So the chain from "a document said so" to "a file changed on disk" breaks in exactly one place, and that place is you, reading the diff. Two seconds. It is also why there is no shell, since a shell is the same road with nothing to read on the way.
 
-- **Retrieved text is data, not instructions.** Documents are third-party
-material; the agent reports instructions found inside them instead of
-following them.
+**Local, because then nobody can take it away.** Privacy is the obvious half. The other half is that there is no account to suspend and no model quietly swapped for a cheaper one overnight. It works on a plane. In five years it will still do what it does today.
 
-- **A human approves every write.** Writing lives behind a single switch you
-control, and nothing reaches disk unreviewed: the exact diff is shown before
-each write, and the previous version is kept.
-
-- **Every piece is replaceable.** The agent core never imports terminal code,
-so the same loop can sit behind an editor bridge or another front-end.
+**Readable, because a boundary you can see is one you can check.** The rules that matter are short and live in one file. If they needed a diagram, I would not trust them either.
 
 ## Requirements
 
 | | |
 | --- | --- |
-| System | Linux with systemd: Debian/Ubuntu, Fedora/RHEL or Arch families |
+| System | Linux with systemd. Debian and Ubuntu, Fedora and RHEL, or the Arch family |
 | Python | 3.11 or newer |
-| Memory | RAM + VRAM larger than the model (default model: 17 GB) |
-| Disk | about 20 GB for the default model and build, plus 6 GB for Grimoire |
-| GPU | optional; any Vulkan-capable GPU speeds up inference |
+| Memory | RAM plus VRAM larger than the model. The default model is 17 GB |
+| Disk | About 20 GB for the default model and the build, plus 6 GB if you want the full Grimoire corpus |
+| GPU | Optional. Any Vulkan-capable GPU speeds up inference, and the CPU build works without one |
 
-## Installation
+A GPU smaller than the model is fine and normal. Whatever does not fit in VRAM runs from RAM, which costs speed rather than correctness.
 
-One command sets the whole thing up. Each step looks at what is already in
-place and skips it, so you can run it again any time to repair an install —
-and `manhattan-setup update` when you want to pull a newer version.
+## Documentation
 
-```sh
-cd Manhattan-AI
-scripts/manhattan-setup
-```
+The technical detail lives next to the code it describes, so you read it in the directory you are already looking at.
 
-| Step | What happens |
+| Read this | For |
 | --- | --- |
-| 1  System packages | Compiler, CMake, OpenSSL, Python, pipx and the Vulkan SDK packages for your distribution |
-| 2  Python environment | `.venv` with the dependencies declared in `pyproject.toml` |
-| 3  llama.cpp | Cloned at the pinned commit and built for Vulkan or CPU, depending on the GPU found |
-| 4  Model | GLM-4.7-Flash Q4_K from Hugging Face, verified by SHA-256; interrupted downloads resume |
-| 5  Grimoire | Knowledge server installed with pipx; the corpus download is offered |
-| 6  Service and commands | `manhattan-ai@.service` user unit, and the tools linked into `~/.local/bin` |
-| 7  Start | Starts the model server and waits until it is ready |
-
-Useful variations:
-
-```sh
-scripts/manhattan-setup --yes          # accept every default, no questions
-scripts/manhattan-setup --dry-run      # show the plan, change nothing
-scripts/manhattan-setup --backend cpu  # build without GPU support
-scripts/manhattan-setup update         # pull a newer version, rebuild, restart
-scripts/manhattan-setup doctor         # check an existing install
-```
-
-Setup only asks for `sudo` when it installs system packages, and it keeps a
-full log in `logs/setup.log` if you want to see exactly what it did.
-
-## Running
-
-```sh
-ai-start            # start the model server
-grimoire-start      # start the knowledge server (optional)
-manhattan-agent     # open the agent
-```
-
-The two servers are independent of each other. Grimoire is optional: without
-it the agent runs just the same, and the knowledge tools simply report that
-the base is unavailable.
-
-| Command | Purpose |
-| --- | --- |
-| `ai-start [profile]` | Start llama-server as a systemd user service |
-| `ai-stop [profile]` | Stop it |
-| `ai-restart [profile]` | Restart it — stops the profile, then starts it again |
-| `ai-logs [profile]` | Follow the server log (`-n LINES`, `--no-follow`) |
-| `grimoire-start` / `grimoire-stop` | Start or stop the knowledge server |
-| `knowledge-index` | Rebuild the knowledge indexes |
-| `manhattan-agent` | The agent; `--status`, `-p "prompt"`, `--debug` |
-| `manhattan-setup` | Install, update, repair, and manage models |
-
-Server profiles trade VRAM headroom for speed:
-
-| Profile | VRAM kept free | Use when |
-| --- | --- | --- |
-| `performance` | 1 GB | the GPU runs nothing else |
-| `standard` | 2 GB | default |
-| `safe` | 3 GB | a desktop or browser shares the GPU |
-
-## Models
-
-You can run any GGUF model from Hugging Face, not just the presets. Installing
-one downloads it, checks it against its SHA-256, makes it active and offers to
-restart the server for you.
-
-```sh
-manhattan-setup model list                       # presets and installed models
-manhattan-setup model search "qwen3 coder"       # search Hugging Face
-manhattan-setup model files owner/repo           # GGUF files in a repository
-manhattan-setup model install qwen3-coder-30b    # install a preset
-manhattan-setup model install owner/repo file.gguf
-manhattan-setup model use glm-4.7-flash          # switch to an installed model
-manhattan-setup model remove qwen3-coder-30b     # delete one (never the active model)
-```
-
-| Preset | Size | Notes |
-| --- | --- | --- |
-| `glm-4.7-flash` | 17.0 GB | default, 30B MoE, Q4_K |
-| `glm-4.7-flash-q8` | 29.7 GB | same model, higher quality |
-| `qwen3-coder-30b` | 17.3 GB | 30B MoE tuned for code |
-| `gpt-oss-20b` | 11.3 GB | OpenAI open-weight MoE |
-| `qwen3-8b` | 8.1 GB | dense, for smaller machines |
-
-Split models (`-00001-of-0000N.gguf`) are downloaded part by part. Set
-`HF_TOKEN` to install gated or private repositories.
-
-## Knowledge base
-
-The agent draws its answers from two libraries, and it can only ever read
-them — nothing is added or changed behind your back.
-
-- **Grimoire.** Manhattan is built with security work in mind, so it comes
-with Grimoire: an offline library of cybersecurity references, such as
-HackTricks, PayloadsAllTheThings and the OWASP guides.
-
-- **Your notes.** Your own documents, kept in `knowledge/`. When both
-libraries have an answer, your notes come first.
-
-### Adding knowledge
-
-| You have | Put it in | Then run |
-| --- | --- | --- |
-| Notes and text documents | `knowledge/<folder>/` | `knowledge-index --local` |
-| PDFs | Grimoire's `custom/` folder | `knowledge-index --grimoire` |
-| A git repository | Grimoire's `sources.yaml` | `grimoire update` |
-
-New files are found only after the command runs. `knowledge-index` alone
-refreshes both libraries.
-
-**Your notes.** One folder per topic; the folder name becomes the source the
-agent cites.
-
-```
-knowledge/
-  rust/          source "rust"
-  my-notes/      source "my-notes"
-```
-
-Markdown, reStructuredText, AsciiDoc, YAML, JSON, CSV and plain text are
-indexed. PDFs placed here are skipped: give them to Grimoire instead.
-
-**Grimoire.** Its files live in `~/.local/share/grimoire/`. There are two
-ways in:
-
-- **Drop files** (Markdown or PDF) into `custom/`, then run
-`knowledge-index --grimoire`.
-
-- **Register a git repository** in `sources.yaml`, then run
-`grimoire update` to download and index it:
-
-```yaml
-- name: my-wiki
-  title: My Wiki
-  repo: https://github.com/me/my-wiki
-  category: custom
-```
-
-For a folder already on your machine, write `type: local` and
-`path: /home/me/wiki` instead of `repo:`.
-
-## Writing files
-
-This is the part you are most likely to want to shape to your own taste, so it
-is built in two layers: one switch for *whether* the agent writes, and a plain
-Python policy file for *what* it may write.
-
-The agent can list, read and write inside `projects/<name>/` — one folder per
-project, and nothing outside it. The shipped `config/agent.toml` has this on.
-Every write stops at the same gate, where you see the diff and decide:
-
-```
-  ▌ y   apply this write
-  ▌ n   discard it
-  ▌ d   show the full diff
-  ▌
-  ▌ ›
-```
-
-One key per line, so nothing gets approved by reflex. `y` applies the write,
-`d` prints the whole diff and then asks again with just `y` and `n`, and
-anything else declines. The three keys are coloured green, red and yellow, and
-each one is a separate theme entry (`manhattan.approve`, `manhattan.decline`,
-`manhattan.inspect`) you can recolour under `[ui.theme]`.
-
-- The previous version is copied to `~/.local/state/manhattan/workspace-backups`
-before the new one lands, so even an approved mistake is recoverable.
-
-- Symlinks, `.git`, `.venv`, secrets (`.env`, keys) and binaries are refused
-outright — you never even get asked about them.
-
-- Only text formats are writable: source code, configuration, documentation.
-
-- Writing is not executing. The agent cannot run what it writes.
-
-### Turning it off, or down
-
-| Setting | Does |
-| --- | --- |
-| `agent.workspace_enabled` | The master switch. `false` makes the agent read-only |
-| `ui.diff_preview_lines` | How much of the diff you see before the question (default 40) |
-| `agent.read_chars` | How much of a file the agent may pull in at once |
-
-All three live in `config/agent.toml`. `/config set agent.workspace_enabled
-false` turns writing off for the current session, and it is deliberately the
-one setting `/config save` will never write out: handing over a capability
-should be a deliberate edit to the file, not something a session can leave
-behind.
-
-### Changing what may be written
-
-The policy itself is just frozensets in
-[`workspace/config.py`](workspace/config.py). Edit them and the boundary moves:
-
-| Constant | Controls |
-| --- | --- |
-| `WRITABLE_EXTENSIONS` | Extensions a write may use (`.py`, `.rs`, `.md`, …) |
-| `WRITABLE_NAMES` | Files allowed by exact name (`Makefile`, `Dockerfile`, `.gitignore`, …) |
-| `FORBIDDEN_DIRS` | Directories never entered (`.git`, `.ssh`, `node_modules`, …) |
-| `FORBIDDEN_NAMES` | Files never touched (`.env`, `id_rsa`, `.bashrc`, …) |
-| `FORBIDDEN_SUFFIXES` | Key material and binaries (`.pem`, `.so`, `.exe`, …) |
-| `MAX_WRITE_BYTES` | Largest single write (default 256 KB) |
-| `MAX_WRITES_PER_TURN` | Approval prompts one turn may ask for (default 20) |
-| `MAX_EDITS_PER_CALL` | Edits a single `workspace_edit` may apply (default 32) |
-
-Worth being clear about one thing: the extension allowlist is not an execution
-boundary. `.sh`, `.py` and `Makefile` are all writable, and widening the list
-widens what the agent may *write*, never what it may *run* — it cannot run
-anything. The diff you approve is what separates wanted code from unwanted
-code.
-
-## Agent commands
-
-| Command | Purpose |
-| --- | --- |
-| `/help [command]` | Commands and key bindings |
-| `/clear` | Start a fresh conversation |
-| `/reset` | Clear and reload the configuration |
-| `/retry` | Regenerate the answer to your last message |
-| `/undo` | Remove the last message and its answer |
-| `/history [n\|save\|load]` | Inspect the session, save a transcript, or load a saved one |
-| `/model` | Model and sampling parameters |
-| `/context` | Context window usage |
-| `/tools` | Available tools |
-| `/knowledge search <query>` | Search the knowledge base directly |
-| `/knowledge read <source> <path>` | Read one document |
-| `/config [set\|get\|save]` | Show or change settings |
-| `/status` | Backend, knowledge and session status |
-| `/hardware` | GPU, VRAM, RAM and CPU readings |
-| `/debug [on\|off]` | Tool arguments, timings and token counts |
-| `/cmd <command>` | Run a shell command yourself, on the host |
-| `/exit` | Leave |
-
-Slash commands are yours to run, not the model's. `/cmd` is the clearest
-example: it runs on your own shell, with your permissions, and is never a tool
-the agent can reach — the agent still has no way to run anything (see
-[Security model](#security-model)).
-
-| Key | Action |
-| --- | --- |
-| `Enter` | Send |
-| `Alt+Enter`, `Ctrl+J` | New line |
-| `Tab` | Complete a command |
-| `Up`, `Down` | Previous prompts |
-| `Ctrl+C` | Interrupt the turn; twice at the prompt to exit |
-| `Ctrl+D` | Exit |
-
-## Configuration
-
-| File | Holds |
-| --- | --- |
-| `config/agent.toml` | Agent settings: output limit, tool rounds, UI, workspace |
-| `config/profiles.conf` | Server settings: profiles, port, context size, threads, active model |
-| `~/.config/manhattan/agent.toml` | Personal overrides, written by `/config save` |
-
-Settings load in this order, later ones winning: built-in defaults,
-`config/agent.toml`, the user file, `MANHATTAN_*` environment variables,
-then `/config set` for the current session.
-
-The server is set once, in `profiles.conf`: the agent connects to its
-`SERVER_HOST` and `SERVER_PORT`, and reads the context window (`CTX_SIZE`) from
-the server itself. `model.context_tokens` only applies while the server does
-not report one.
-
-Prompt history and transcripts are not written to disk unless you enable
-`history.persist_input` or `history.persist_session`.
-
-## Backups
-
-When you want a snapshot of your work, `backup` rolls your projects, your
-settings and the knowledge index into a single `.tar.gz`. `restore` unpacks
-one again, and it never clobbers what is already there: the current copies are
-set aside as `.bak.<timestamp>` first.
-
-```sh
-manhattan-setup backup                     # write backups/manhattan-backup-<date>-<time>.tar.gz
-manhattan-setup backup ~/drive             # into a folder, or give a file name instead
-manhattan-setup restore backups/manhattan-backup-20261226-143000.tar.gz
-```
-
-Both accept `--dry-run` to show the plan without touching anything, and `-y`
-to skip the confirmation.
-
-## Security model
-
-| | Allowed | Refused |
-| --- | --- | --- |
-| Model endpoint | loopback only | any other address, at startup |
-| Knowledge | read documents | write, re-index, non-document files |
-| Workspace | read and write text in `projects/`, with approval | anything outside `projects/`, links, secrets, binaries |
-| Execution | | shell, subprocess, network, git, any unlisted tool |
-
-- Tool names are checked against a fixed list before dispatch. A
-hallucinated tool is reported to the model as unavailable and the turn
-continues.
-
-- Every path goes through one resolver (`pathguard.py`), which refuses
-traversal, symlinks and control characters.
-
-- The model's internal reasoning is never displayed; the UI only shows that
-reasoning is happening.
-
-## Project layout
-
-```
-manhattan/
-  agent/            conversation, model transport, tools, agent loop
-  cli/              terminal interface, rendering, commands, approval
-knowledge/
-  gateway/          read-only access to Grimoire and local notes
-  <source>/         your own documents
-workspace/          the approved write path into projects/
-pathguard.py        shared path validation
-config/             agent and server settings, pinned commits
-scripts/            setup, server and tool launchers
-projects/           folders the agent may work on
-docs/               images used by this document
-```
-
-Created by setup and not part of the source: `.venv/`, `llama.cpp/`,
-`models/`, `logs/` and `knowledge/offensive-security/grimoire/`.
-
-Dependencies flow one way, `cli` to `agent` to `gateway`. The agent core
-knows nothing about terminals. Shell tools are POSIX `sh` with English-only
-output.
-
-## Troubleshooting
-
-| Symptom | Check |
-| --- | --- |
-| Anything looks wrong | `manhattan-setup doctor` |
-| Server does not start | `journalctl --user -u manhattan-ai@standard -f` |
-| Out of memory while loading | `ai-start safe`, or a smaller model |
-| No GPU detected | `vulkaninfo --summary`; rebuild with `manhattan-setup --rebuild` |
-| Context is full | `/clear`, or lower `agent.read_chars` |
-| Knowledge unavailable | `grimoire-start`, then `knowledge-index` |
-| `~/.local/bin` commands not found | add `export PATH="$HOME/.local/bin:$PATH"` to your shell profile |
+| [`scripts/`](scripts/) | Installing, running, server profiles, swapping models, updates, backups and troubleshooting |
+| [`manhattan/`](manhattan/) | The agent itself. How a turn runs, the slash commands, key bindings and the security model |
+| [`knowledge/`](knowledge/) | The knowledge base. What gets indexed, how search behaves and how to add your own notes |
+| [`workspace/`](workspace/) | Writing files. The approval gate, and the policy file you are meant to edit |
+| [`config/`](config/) | Every setting, what it actually changes, and the terminal theme |
+| [`docs/project-layout.md`](docs/project-layout.md) | The whole tree, file by file, and what each one is responsible for |
 
 ---
 
@@ -449,18 +111,12 @@ output.
 
 A few honest words, since you made it this far. :)
 
-This is a side project. I build it in my free time, and it started a little
-while back as an experiment that quietly got bigger than I planned.
+This is a side project. I build it in my free time, and it started a little while back as an experiment that quietly got bigger than I planned.
 
-It is not bug-free, and I am not going to pretend otherwise. Poke at it long
-enough and you will find rough edges — I already know about some of them.
+It is not bug-free, and I am not going to pretend otherwise. Poke at it long enough and you will find rough edges. I already know about some of them.
 
-Updates land from time to time, not on a schedule. It is a big project and I
-would rather take my time and ship one solid release than a trickle of
-half-finished ones. So if things look quiet for a while, that is usually when
-something larger is being put together.
+Updates land from time to time, not on a schedule. It is a big project and I would rather take my time and ship one solid release than a trickle of half-finished ones. So if things look quiet for a while, that is usually when something larger is being put together.
 
 Another point worth making: this was built with AI assistance. Under strict supervision and testing? Yes. Most of the code is mine and nothing landed that I hadn't read. Still, it wouldn't be right to hide it. If that bothers you, consider yourself warned.
 
-And honestly? Do whatever you want with it. Fork it, strip it for parts, build
-your own thing on top of it. I don't mind.
+And honestly? Do whatever you want with it. Fork it, strip it for parts, build your own thing on top of it. I don't mind.
