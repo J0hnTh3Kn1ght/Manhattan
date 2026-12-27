@@ -131,4 +131,4 @@ Updates land from time to time, not on a schedule. It is a big project and I wou
 
 Another point worth making: this was built with AI assistance. Under strict supervision and testing? Yes. Most of the code is mine and nothing landed that I hadn't read. Still, it wouldn't be right to hide it. If that bothers you, consider yourself warned.
 
-And honestly? Do whatever you want with it. Fork it, strip it for parts, build your own thing on top of it. I don't mind.
+And honestly? Do whatever you want with it. Fork it, strip it for parts, build your own thing on top of it. I don't mind. Keep the licence notice with whatever you take and we are square.
