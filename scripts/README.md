@@ -20,7 +20,7 @@ All of these are POSIX `sh` with English-only output, and they share one present
 One command does the whole thing.
 
 ```sh
-cd Manhattan-AI
+cd Manhattan
 scripts/manhattan-setup
 ```
 

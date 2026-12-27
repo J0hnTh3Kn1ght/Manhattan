@@ -61,7 +61,7 @@ It was built for legitimate cybersecurity work, and built so that work does not 
 ## Quick start
 
 ```sh
-cd Manhattan-AI
+cd Manhattan
 scripts/manhattan-setup     # install everything, then start the model server
 manhattan-agent             # open the agent
 ```
