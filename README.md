@@ -28,6 +28,7 @@
 - [Philosophy](#philosophy)
 - [Requirements](#requirements)
 - [Documentation](#documentation)
+- [Credits](#credits)
 - [Disclaimer](#disclaimer)
 
 ---
@@ -103,6 +104,12 @@ The technical detail lives next to the code it describes, so you read it in the 
 | [`workspace/`](workspace/) | Writing files. The approval gate, and the policy file you are meant to edit |
 | [`config/`](config/) | Every setting, what it actually changes, and the terminal theme |
 | [`docs/project-layout.md`](docs/project-layout.md) | The whole tree, file by file, and what each one is responsible for |
+
+## Credits
+
+Big thanks to [@PentHertz](https://github.com/PentHertz) and Sébastien Dudek for [Grimoire](https://github.com/PentHertz/grimoire), the offline security corpus and server that Manhattan's whole knowledge side is built on. It is vendored here under MIT, unmodified, and it is the reason this project had a real library on day one instead of six months in. Go give it a star.
+
+Thanks also to [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp), which does every bit of the actual inference.
 
 ---
 

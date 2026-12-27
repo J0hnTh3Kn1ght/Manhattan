@@ -181,7 +181,7 @@ None of these are in the repository. `manhattan-setup` makes them, and deleting 
 | `~/.config/manhattan/agent.toml` | Your overrides, once `/config save` writes it |
 | `~/.local/share/grimoire/` | Grimoire's corpus, `custom/` and `sources.yaml` |
 
-`knowledge/offensive-security/grimoire/` is vendored third-party code, by Penthertz and Sébastien Dudek, under MIT. It is not ours to modify, and every script in this project skips it.
+`knowledge/offensive-security/grimoire/` is [Grimoire](https://github.com/PentHertz/grimoire), vendored third-party code by [@PentHertz](https://github.com/PentHertz) and Sébastien Dudek, under MIT. It is not ours to modify, and every script in this project skips it.
 
 ## How the layers depend on each other
 
