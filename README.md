@@ -16,19 +16,21 @@
 ## Contents
 
 - [Purpose](#purpose)
+- [Quick start](#quick-start)
 - [Philosophy](#philosophy)
 - [Requirements](#requirements)
 - [Installation](#installation)
 - [Running](#running)
 - [Models](#models)
 - [Knowledge base](#knowledge-base)
-- [Workspace](#workspace)
+- [Writing files](#writing-files)
 - [Agent commands](#agent-commands)
 - [Configuration](#configuration)
 - [Backups](#backups)
 - [Security model](#security-model)
 - [Project layout](#project-layout)
 - [Troubleshooting](#troubleshooting)
+- [Disclaimer](#disclaimer)
 
 ---
 
@@ -54,7 +56,19 @@ Intel and NVIDIA GPUs, or on the CPU.
 notes, through a read-only gateway.
 
 - **Code work** inside `projects/`, where every change is shown as a diff and
-written only after you approve it.
+written only after you approve it — and where almost everything about the
+write path is yours to tune. See [Writing files](#writing-files).
+
+## Quick start
+
+```sh
+cd Manhattan-AI
+scripts/manhattan-setup     # install everything, then start the model server
+manhattan-agent             # open the agent
+```
+
+That is the whole path from nothing to a working agent. Everything below
+explains what each piece does and how to change it.
 
 ## Philosophy
 
@@ -69,9 +83,9 @@ no command execution.
 material; the agent reports instructions found inside them instead of
 following them.
 
-- **Human touch.** Writing is off by default. When enabled, the
-exact diff is shown before anything reaches disk, and the previous version
-is kept.
+- **A human approves every write.** Writing lives behind a single switch you
+control, and nothing reaches disk unreviewed: the exact diff is shown before
+each write, and the previous version is kept.
 
 - **Every piece is replaceable.** The agent core never imports terminal code,
 so the same loop can sit behind an editor bridge or another front-end.
@@ -232,22 +246,67 @@ ways in:
 For a folder already on your machine, write `type: local` and
 `path: /home/me/wiki` instead of `repo:`.
 
-## Workspace
+## Writing files
 
-With `workspace_enabled = true` in `config/agent.toml`, the agent can list,
-read and write files inside `projects/<name>/`. Each project is one folder.
+This is the part you are most likely to want to shape to your own taste, so it
+is built in two layers: one switch for *whether* the agent writes, and a plain
+Python policy file for *what* it may write.
 
-- Every write is shown as a diff. `y` approves, `d` shows the full diff, and
-anything else declines.
+The agent can list, read and write inside `projects/<name>/` — one folder per
+project, and nothing outside it. The shipped `config/agent.toml` has this on.
+Every write stops at the same gate, where you see the diff and decide:
 
-- The previous version is kept in `~/.local/state/manhattan/workspace-backups`.
+```
+  [y]es  [n]o  [d]iff in full
+```
 
-- Symlinks, `.git`, `.venv`, secrets (`.env`, keys) and binaries are refused.
+`y` approves, `d` prints the whole diff first, and anything else declines.
 
-- Only text formats are writable: source code, configuration and
-documentation.
+- The previous version is copied to `~/.local/state/manhattan/workspace-backups`
+before the new one lands, so even an approved mistake is recoverable.
+
+- Symlinks, `.git`, `.venv`, secrets (`.env`, keys) and binaries are refused
+outright — you never even get asked about them.
+
+- Only text formats are writable: source code, configuration, documentation.
 
 - Writing is not executing. The agent cannot run what it writes.
+
+### Turning it off, or down
+
+| Setting | Does |
+| --- | --- |
+| `agent.workspace_enabled` | The master switch. `false` makes the agent read-only |
+| `ui.diff_preview_lines` | How much of the diff you see before the question (default 40) |
+| `agent.read_chars` | How much of a file the agent may pull in at once |
+
+All three live in `config/agent.toml`. `/config set agent.workspace_enabled
+false` turns writing off for the current session, and it is deliberately the
+one setting `/config save` will never write out: handing over a capability
+should be a deliberate edit to the file, not something a session can leave
+behind.
+
+### Changing what may be written
+
+The policy itself is just frozensets in
+[`workspace/config.py`](workspace/config.py). Edit them and the boundary moves:
+
+| Constant | Controls |
+| --- | --- |
+| `WRITABLE_EXTENSIONS` | Extensions a write may use (`.py`, `.rs`, `.md`, …) |
+| `WRITABLE_NAMES` | Files allowed by exact name (`Makefile`, `Dockerfile`, `.gitignore`, …) |
+| `FORBIDDEN_DIRS` | Directories never entered (`.git`, `.ssh`, `node_modules`, …) |
+| `FORBIDDEN_NAMES` | Files never touched (`.env`, `id_rsa`, `.bashrc`, …) |
+| `FORBIDDEN_SUFFIXES` | Key material and binaries (`.pem`, `.so`, `.exe`, …) |
+| `MAX_WRITE_BYTES` | Largest single write (default 256 KB) |
+| `MAX_WRITES_PER_TURN` | Approval prompts one turn may ask for (default 20) |
+| `MAX_EDITS_PER_CALL` | Edits a single `workspace_edit` may apply (default 32) |
+
+Worth being clear about one thing: the extension allowlist is not an execution
+boundary. `.sh`, `.py` and `Makefile` are all writable, and widening the list
+widens what the agent may *write*, never what it may *run* — it cannot run
+anything. The diff you approve is what separates wanted code from unwanted
+code.
 
 ## Agent commands
 
@@ -375,3 +434,26 @@ output.
 | Context is full | `/clear`, or lower `agent.read_chars` |
 | Knowledge unavailable | `grimoire-start`, then `knowledge-index` |
 | `~/.local/bin` commands not found | add `export PATH="$HOME/.local/bin:$PATH"` to your shell profile |
+
+---
+
+## Disclaimer
+
+A few honest words, since you made it this far.
+
+This is a side project. I build it in my free time, and it started a little
+while back as an experiment that quietly got bigger than I planned.
+
+It is not bug-free, and I am not going to pretend otherwise. Poke at it long
+enough and you will find rough edges — I already know about some of them.
+
+Updates land from time to time, not on a schedule. It is a big project and I
+would rather take my time and ship one solid release than a trickle of
+half-finished ones. So if things look quiet for a while, that is usually when
+something larger is being put together.
+
+It was built with occasional AI assistance, under my direction: the design
+calls, the trade-offs, and what actually stayed in the tree were mine.
+
+And honestly? Do whatever you want with it. Fork it, strip it for parts, build
+your own thing on top of it. I don't mind.
