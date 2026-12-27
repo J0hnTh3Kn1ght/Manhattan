@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/dr-manhattan.png" alt="Dr. Manhattan" width="320"><br>
+  <img src="docs/doctor-Manhattan.jpg" alt="Dr. Manhattan" width="320"><br>
 </p>
 
 ---
