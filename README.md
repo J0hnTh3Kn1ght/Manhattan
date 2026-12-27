@@ -74,11 +74,17 @@ Already installed and just want it running again? [`scripts/`](scripts/) has the
 
 Most of this comes from one stubborn idea. A tool that reads your private code and your unpublished research should not need anyone's permission to run, and should not be reporting back to anyone either. The rest is downstream of that.
 
-**You should be responsible for what you write, and always in control.** The agent reads documents, and a fair amount of that material is about getting instructions into a tool exactly like this one. A model cannot reliably tell a document that *describes* an attack from one that is *performing* it. So the chain from "a document said so" to "a file changed on disk" breaks in exactly one place, and that place is you, reading the diff. Two seconds. It is also why there is no shell, since a shell is the same road with nothing to read on the way.
+- **You should be responsible for what you write, and always in control:**
 
-**Local, because then nobody can take it away.** Privacy is the obvious half. The other half is that there is no account to suspend and no model quietly swapped for a cheaper one overnight. It works on a plane. In five years it will still do what it does today.
+    The agent reads documents, and a fair amount of that material is about getting instructions into a tool exactly like this one. A model cannot reliably tell a document that *describes* an attack from one that is *performing* it. So the chain from "a document said so" to "a file changed on disk" breaks in exactly one place, and that place is you, reading the diff. Two seconds. It is also why there is no shell, since a shell is the same road with nothing to read on the way.
 
-**Readable, because a boundary you can see is one you can check.** The rules that matter are short and live in one file. If they needed a diagram, I would not trust them either.
+- **Local, because then nobody can take it away:**:
+
+    Privacy is the obvious half. The other half is that there is no account to suspend and no model quietly swapped for a cheaper one overnight. It works on a plane. In five years it will still do what it does today.
+
+- **Readable, because a boundary you can see is one you can check:**:
+
+    The rules that matter are short and live in one file. If they needed a diagram, I would not trust them either.
 
 ## Requirements
 
