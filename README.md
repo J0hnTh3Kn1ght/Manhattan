@@ -16,7 +16,6 @@
   <img src="https://img.shields.io/badge/python-3.11%2B-00afff?labelColor=161616" alt="Python 3.11+">
   <img src="https://img.shields.io/badge/platform-Linux-00afff?labelColor=161616" alt="Linux">
   <img src="https://img.shields.io/badge/inference-llama.cpp-00afff?labelColor=161616" alt="llama.cpp">
-  <img src="https://img.shields.io/badge/runs-100%25%20local-00afff?labelColor=161616" alt="100% local">
   <img src="https://img.shields.io/badge/Third party-Grimoire Red Team-4a0000?labelColor=161616" alt="Third-party tools">
 </p>
 
