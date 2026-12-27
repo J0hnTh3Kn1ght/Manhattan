@@ -19,11 +19,13 @@ from .config import (
     DOCUMENT_EXTENSIONS,
     GRIMOIRE_BASE_URL,
     GRIMOIRE_SOURCES_DIR,
+    HTML_BLOCK_ELEMENTS,
+    HTML_DISCARDED_ELEMENTS,
     HTTP_TIMEOUT,
-    MAX_LIMIT,
-    MAX_TOOL_READ_CHARS,
     MAX_SNIPPET_CHARS,
     RENDERED_EXTENSIONS,
+    bounded_limit,
+    bounded_max_chars,
 )
 from pathguard import validate_relative_path, validate_segment_name
 
@@ -45,43 +47,6 @@ class DocumentHTMLParser(HTMLParser):
 
     # Never closed, so never stacked.
     _VOID_TAGS = frozenset({"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"})
-
-    _BLOCK_TAGS = {
-        "address",
-        "article",
-        "blockquote",
-        "br",
-        "dd",
-        "div",
-        "dl",
-        "dt",
-        "figcaption",
-        "figure",
-        "footer",
-        "h1",
-        "h2",
-        "h3",
-        "h4",
-        "h5",
-        "h6",
-        "header",
-        "hr",
-        "li",
-        "ol",
-        "p",
-        "pre",
-        "section",
-        "table",
-        "tbody",
-        "td",
-        "tfoot",
-        "th",
-        "thead",
-        "tr",
-        "ul",
-    }
-
-    _IGNORED_TAGS = {"script", "style", "svg", "noscript"}
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -128,13 +93,13 @@ class DocumentHTMLParser(HTMLParser):
             return
 
         if tag in self._VOID_TAGS:
-            if not self._ignoring and tag in self._BLOCK_TAGS:
+            if not self._ignoring and tag in HTML_BLOCK_ELEMENTS:
                 self._append_newline()
             return
 
         self._stack.append(tag)
 
-        if not self._ignoring and ("origin" in classes or tag in self._IGNORED_TAGS):
+        if not self._ignoring and ("origin" in classes or tag in HTML_DISCARDED_ELEMENTS):
             self._ignore_from = len(self._stack) - 1
             return
 
@@ -144,14 +109,14 @@ class DocumentHTMLParser(HTMLParser):
         if tag == "pre":
             self._pre_depth += 1
 
-        if tag in self._BLOCK_TAGS:
+        if tag in HTML_BLOCK_ELEMENTS:
             self._append_newline()
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if not self.in_document or self._ignoring:
             return
 
-        if tag.lower() in self._BLOCK_TAGS:
+        if tag.lower() in HTML_BLOCK_ELEMENTS:
             self._append_newline()
 
     def handle_endtag(self, tag: str) -> None:
@@ -178,7 +143,7 @@ class DocumentHTMLParser(HTMLParser):
                 if open_tag == "pre" and self._pre_depth > 0:
                     self._pre_depth -= 1
 
-                if open_tag in self._BLOCK_TAGS:
+                if open_tag in HTML_BLOCK_ELEMENTS:
                     self._append_newline()
 
             if self._ignore_from is not None and len(self._stack) <= self._ignore_from:
@@ -286,30 +251,6 @@ class KnowledgeGateway:
     @staticmethod
     def _validate_document_path(path: str) -> str:
         return str(validate_relative_path(path))
-
-    @staticmethod
-    def _validate_limit(limit: int) -> int:
-        # bool subclasses int: limit=True must not mean one result.
-        if isinstance(limit, bool) or not isinstance(limit, int):
-            raise ValueError("limit must be an integer.")
-
-        if limit < 1:
-            raise ValueError("limit must be greater than zero.")
-
-        return min(limit, MAX_LIMIT)
-
-    @staticmethod
-    def _validate_max_chars(max_chars: int | None) -> int:
-        if max_chars is None:
-            return DEFAULT_TOOL_READ_CHARS
-
-        if isinstance(max_chars, bool) or not isinstance(max_chars, int):
-            raise ValueError("max_chars must be an integer.")
-
-        if max_chars < 1:
-            raise ValueError("max_chars must be greater than zero.")
-
-        return min(max_chars, MAX_TOOL_READ_CHARS)
 
     # ------------------------------------------------------------------
     # HTTP
@@ -447,7 +388,7 @@ class KnowledgeGateway:
     def search(self, query: str, category: str | None = None, limit: int = DEFAULT_LIMIT) -> list[dict[str, Any]]:
         query = self._validate_query(query)
         category = self._validate_category(category)
-        limit = self._validate_limit(limit)
+        limit = bounded_limit(limit)
 
         params: dict[str, str] = {"q": query}
 
@@ -511,7 +452,7 @@ class KnowledgeGateway:
 
     def read_for_tool(self, source: str, path: str, max_chars: int = DEFAULT_TOOL_READ_CHARS) -> dict[str, Any]:
         """Bounded read for a tool call, echoing the validated source and path."""
-        max_chars = self._validate_max_chars(max_chars)
+        max_chars = bounded_max_chars(max_chars)
 
         source = self._validate_source(source)
         path = self._validate_document_path(path)

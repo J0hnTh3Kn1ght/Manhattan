@@ -13,20 +13,7 @@ from __future__ import annotations
 from html.parser import HTMLParser
 from re import IGNORECASE, search, sub
 
-from .config import MAX_TITLE_CHARS
-
-# HTMLParser hands each to handle_data as one raw blob.
-# Not "head": nothing in it reaches handle_data uncovered, and real pages leave it unclosed, which swallowed everything after it.
-DISCARDED_ELEMENTS: frozenset[str] = frozenset({"script", "style", "noscript", "template", "svg"})
-
-# End a line of prose, or "<li>one</li><li>two</li>" indexes as "onetwo".
-BLOCK_ELEMENTS: frozenset[str] = frozenset(
-    {
-        "address", "article", "aside", "blockquote", "br", "dd", "div", "dl", "dt", "figcaption",
-        "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "li",
-        "main", "nav", "ol", "p", "pre", "section", "table", "td", "th", "tr", "ul",
-    }
-)
+from .config import HTML_BLOCK_ELEMENTS, HTML_DISCARDED_ELEMENTS, MAX_TITLE_CHARS
 
 # A page declares its encoding in <head>; past this the bytes are body.
 CHARSET_SCAN_BYTES = 2048
@@ -57,7 +44,7 @@ class _TextExtractor(HTMLParser):
         if tag == "body":
             self._discarding = 0
 
-        if tag in DISCARDED_ELEMENTS:
+        if tag in HTML_DISCARDED_ELEMENTS:
             self._discarding += 1
             return
 
@@ -66,15 +53,15 @@ class _TextExtractor(HTMLParser):
             self._titling = True
             return
 
-        if tag in BLOCK_ELEMENTS:
+        if tag in HTML_BLOCK_ELEMENTS:
             self._text.append("\n")
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag in BLOCK_ELEMENTS:
+        if tag in HTML_BLOCK_ELEMENTS:
             self._text.append("\n")
 
     def handle_endtag(self, tag: str) -> None:
-        if tag in DISCARDED_ELEMENTS:
+        if tag in HTML_DISCARDED_ELEMENTS:
             # Never below zero: a stray </script> must not open the gate.
             self._discarding = max(0, self._discarding - 1)
             return
@@ -83,7 +70,7 @@ class _TextExtractor(HTMLParser):
             self._titling = False
             return
 
-        if tag in BLOCK_ELEMENTS:
+        if tag in HTML_BLOCK_ELEMENTS:
             self._text.append("\n")
 
     def handle_data(self, data: str) -> None:

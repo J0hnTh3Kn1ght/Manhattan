@@ -65,13 +65,14 @@ There is also no delete. Not restricted, not gated. The tool does not exist.
 | `ui.diff_preview_lines` | How much diff you see before the question, 40 by default |
 | `agent.read_chars` | How much of a file the agent may pull into context at once |
 
-All three live in [`config/agent.toml`](../config/).
+All three live in [`config/agent.toml`](../config/), and the last two are the only ones you can change from inside a session.
 
-```
-/config set agent.workspace_enabled false
+```toml
+[agent]
+workspace_enabled = false
 ```
 
-That turns writing off for the current session. It is also deliberately the one setting `/config save` refuses to write to your user file. Handing a capability over should be an edit you made on purpose, not something a session left behind for you to discover later.
+`agent.workspace_enabled` is deliberately awkward to change. `/config set` does not reach it, and `/config save` refuses to write it. Turning writing on or off means editing the file and starting a new session, which is the point. Handing a capability over should be something you did on purpose, not something a session left behind for you to find later.
 
 ## Changing what may be written
 

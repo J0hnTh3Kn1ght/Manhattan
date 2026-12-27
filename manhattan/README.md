@@ -118,7 +118,7 @@ Four things hold it up:
 
 - **One path resolver.** Every filesystem boundary in the project goes through [`pathguard.py`](../pathguard.py), which refuses traversal, symlinks and control characters. Symlinks are refused outright rather than followed, which is what makes an extension check meaningful. The name you checked is the file that opens.
 
-- **Nothing configurable can widen any of it.** `manhattan/config.py` cannot grant a capability. The strongest thing a setting does is turn writing off, and `agent.workspace_enabled` is deliberately the one value `/config save` will never write to your user file. Handing over a capability should be an edit you made on purpose, not a leftover from a session.
+- **Nothing configurable can widen any of it.** `manhattan/config.py` cannot grant a capability. The strongest thing a setting does is take one away, and the setting that does it, `agent.workspace_enabled`, is reachable only by editing the file. `/config set` cannot touch it and `/config save` will not write it. Handing over a capability should be an edit you made on purpose, not a leftover from a session.
 
 Nothing in `manhattan/`, `knowledge/gateway/` or `workspace/` runs anything either. No `eval`, no `exec`, no `compile`, no `subprocess`, no `pty`, no `ctypes`. The absence is the boundary. There is no sandbox to escape from, because there is nothing to escape into.
 

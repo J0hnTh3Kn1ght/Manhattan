@@ -6,6 +6,7 @@ Two files, split by who reads them. [`agent.toml`](agent.toml) is the agent, in 
 
 - [Where settings come from](#where-settings-come-from)
 - [agent.toml](#agenttoml)
+- [Sessions and history](#sessions-and-history)
 - [profiles.conf](#profilesconf)
 - [Theming the terminal](#theming-the-terminal)
 - [Pinned commits](#pinned-commits)
@@ -32,7 +33,42 @@ built-in defaults
 /reset               reload from disk, discarding session changes
 ```
 
-`/config save` writes to `~/.config/manhattan/agent.toml`, never to the repository file, so an update never fights your preferences. It also refuses to write `agent.workspace_enabled`, deliberately. See [`workspace/`](../workspace/) for why.
+`/config save` writes to `~/.config/manhattan/agent.toml`, never to the repository file, so an update never fights your preferences. `/reset` throws away everything a session changed and reloads from disk.
+
+### Not everything is settable from the prompt
+
+This trips people up, so it is worth stating plainly. There are three tiers.
+
+**Settable at runtime.** Twenty-seven keys, the ones `/config` lists. Sampling, the UI toggles, the hardware thresholds, `agent.search_limit`, `agent.read_chars`, `agent.max_tool_rounds`, both history flags and `debug`. These are the ones `/config set` accepts and `/config save` writes.
+
+**File only.** Valid in `agent.toml`, rejected by `/config set` with `Unknown setting`. These are `agent.workspace_enabled`, `agent.tool_result_max_chars`, `agent.context_warn_ratio`, `ui.stream_tail_lines`, `model.display_name`, `model.request_timeout`, `model.connect_timeout`, and the two style tables `[ui.theme]` and `[ui.prompt_style]`. Change them in the file and start a new session.
+
+**Frozen for the life of the process.** `model.endpoint`, `model.name` and `history.state_dir` are validated once at load and then fixed. `/config set` refuses them with a message saying so, and `/reset` will not move them either. The endpoint is on that list because it is the one value that could point the agent off your machine, and a value like that should not be changeable by anything that happens during a session.
+
+`agent.workspace_enabled` sits in the file-only tier on purpose, and `/config save` additionally refuses to write it. See [`workspace/`](../workspace/) for the reasoning.
+
+### A stale config file is a hard failure
+
+An unknown key in `agent.toml` raises `ConfigError` and the agent will not start. Not a warning, not a skip. So an `agent.toml` copied from another machine, or kept from an older version that had a setting this one has retired, fails loudly with the offending key named.
+
+That is the intended behaviour. A config file that silently ignores half of what you wrote is worse than one that tells you. If it happens, the message names the key, so delete that line and you are moving again.
+
+### Values are range-checked
+
+| Setting | Accepts |
+| --- | --- |
+| `model.temperature` | 0.0 to 2.0 |
+| `model.top_p` | 0.0 to 1.0 |
+| `model.max_output_tokens` | 64 to 32768 |
+| `model.chars_per_token` | 1.0 to 10.0 |
+| `agent.max_tool_rounds` | 0 to 50 |
+| `agent.search_limit` | 1 to 8 |
+| `agent.read_chars` | 1000 to 16000 |
+| `ui.diff_preview_lines` | 5 to 10000 |
+| `hardware_monitoring.interval` | 0.5 to 30.0 seconds |
+| `hardware_monitoring.*_warn`, `*_hot` | 20.0 to 150.0 for temperatures, 1 to 100 for percentages |
+
+Out of range is rejected at the point you set it, in the file or at the prompt, rather than quietly clamped. You find out immediately instead of wondering why nothing changed.
 
 The environment variables that exist:
 
@@ -101,7 +137,59 @@ This reads `/proc` and `/sys` directly and never spawns a process. On amdgpu you
 
 **`[history]`**
 
-Both off by default. `persist_input` keeps your prompt history between sessions, `persist_session` keeps transcripts. Nothing is written to disk unless you turn them on, and when you do, the files are local and owner-only.
+Both off by default, which means nothing from a conversation reaches your disk until you say so. See [Sessions and history](#sessions-and-history) below.
+
+## Sessions and history
+
+Two separate things, two separate switches, both off out of the box.
+
+```toml
+[history]
+persist_input = false     # prompt recall between sessions
+persist_session = false   # conversation transcripts
+```
+
+Either can be turned on from inside a session and kept:
+
+```
+/config set history.persist_session true
+/config save
+```
+
+### What happens once transcripts are on
+
+**It saves after every turn, not only when you quit.** That is worth knowing, because the obvious design would be to write once on exit, and then a closed terminal window or a dropped SSH connection would cost you the conversation. The per-turn write makes the shutdown save a formality rather than the only chance.
+
+**`/history save`** writes immediately if you want to be sure. **`/history load [n|last|timestamp]`** replaces the live conversation with a saved one.
+
+`/history load` with no argument lists what is on disk, numbered. You can load by that number, by `last`, or by the timestamp the save message printed at you, in whatever form you have it. Punctuation is ignored and either half of the name is enough, so `20261227-133240`, `20261227133240` and `133240` all find the same session. A date that covers several sessions is refused rather than guessed at.
+
+Loading does something small and important on the way in. A transcript saved mid turn can end on a tool call whose result never arrived, and sending that back to the server is rejected. So the load drops any dangling tool call before the conversation becomes live again. You can load a transcript from a session you killed halfway through a search and just carry on.
+
+### Where the files are
+
+| Path | Holds |
+| --- | --- |
+| `~/.local/state/manhattan/sessions/<timestamp>.json` | One transcript per session |
+| `~/.local/state/manhattan/input-history` | Prompt recall |
+
+One file per session, named for the time the session started, so repeated saves within a session overwrite that one file rather than piling up copies. Listing them is `/history load` with no number.
+
+Permissions are not an afterthought here. The directory is created `0700` and the file is opened with mode `0600` before a single byte goes in, rather than written and then chmodded. A transcript of a security engagement is never briefly world-readable, not even for a millisecond.
+
+### Moving all of it somewhere else
+
+```sh
+MANHATTAN_STATE_DIR=/mnt/encrypted/manhattan manhattan-agent
+```
+
+That relocates the transcripts, the prompt history, the knowledge index and the workspace backups in one go. Useful for pointing everything at an encrypted volume, or for an isolated test run that leaves your real state alone.
+
+`history.state_dir` is frozen, so this is an environment variable or a config file edit. `/config set` will not move it mid session, which is deliberate, since half your state landing in one place and half in another is not a state anyone wants to debug.
+
+### With both off
+
+`/history` still works and still shows the whole conversation, because that lives in memory. `/history save` tells you persistence is off instead of silently doing nothing. `/status` reports `Persistence: off (nothing written to disk)`. Close the terminal and it is gone, which for some of what this tool gets used for is the correct default.
 
 ## profiles.conf
 

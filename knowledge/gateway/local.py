@@ -45,7 +45,7 @@ class IndexStats:
     documents: int
     skipped: int
 
-    # Extensions the walk reached and the index refused, commonest first, so a document count cannot silently omit most of a folder.
+    # Extensions the walk reached and the index refused, commonest first.
     unsupported: tuple[tuple[str, int], ...] = ()
 
     @property
@@ -105,7 +105,6 @@ def _snippet(text: str, query: str) -> str:
     flat = sub(r"\s+", " ", text).strip()
     # Not terms_of: those are folded, and the raw spelling is what matches an accented body on the first pass.
     terms = [t for t in split(r"\W+", query) if len(t) >= MIN_TERM_CHARS]
-    # Lowercased once; the body can be 200k characters.
     lowered = flat.lower()
     position = -1
 
@@ -117,11 +116,9 @@ def _snippet(text: str, query: str) -> str:
 
     # Folding a 200k body costs ~10ms and rows matched on title reach here routinely, so it is skipped unless an accent could be what hid the term.
     if position < 0 and not (lowered.isascii() and query.isascii()):
-        # "configuracao" matches a body reading "Configuração", which the raw search cannot point at.
-        # The slice still comes from the original text.
         folded = fold(lowered)
 
-        # Length-preserving only: a ligature expands and the offsets would no longer be the body's.
+        # Length-preserving only
         if len(folded) == len(lowered):
             for term in terms:
                 position = folded.find(fold(term.lower()))

@@ -45,6 +45,28 @@ GRIMOIRE_SOURCES_DIR = _grimoire_data() / "sources"
 
 
 # ----------------------------------------------------------------------
+# HTML
+#
+# Shared by both parsers: markup.py reduces a saved page, gateway.py reduces Grimoire's own HTML.
+# They disagree on nothing a reader would notice, so one list is maintained instead of two that drift.
+# ----------------------------------------------------------------------
+
+# Code, styling or inert markup, never prose.
+# Not "head": nothing in it reaches handle_data uncovered, and real pages leave it unclosed, which swallowed everything after it.
+HTML_DISCARDED_ELEMENTS: frozenset[str] = frozenset({"script", "style", "noscript", "template", "svg"})
+
+# End a line of prose, or "<li>one</li><li>two</li>" indexes as "onetwo".
+HTML_BLOCK_ELEMENTS: frozenset[str] = frozenset(
+    {
+        "address", "article", "aside", "blockquote", "br", "dd", "div", "dl", "dt", "figcaption",
+        "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "li",
+        "main", "nav", "ol", "p", "pre", "section", "table", "tbody", "td", "tfoot", "th",
+        "thead", "tr", "ul",
+    }
+)
+
+
+# ----------------------------------------------------------------------
 # Document policy
 #
 # Mirrors grimoire_app.config.DOC_EXT. Local reads bypass Grimoire's own check, and every source is a git clone.
@@ -121,3 +143,31 @@ MAX_TITLE_CHARS = 200
 HTTP_TIMEOUT = 5
 
 MAX_LOCAL_DOCUMENT_BYTES = 2_000_000
+
+
+
+def _bounded_count(value: int, name: str, ceiling: int) -> int:
+    """A positive integer, clamped to ``ceiling``. Raises ValueError naming the argument."""
+    # bool subclasses int: limit=True must not mean one result.
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{name} must be an integer.")
+
+    if value < 1:
+        raise ValueError(f"{name} must be greater than zero.")
+
+    return min(value, ceiling)
+
+
+
+def bounded_limit(limit: int) -> int:
+    """A result count both providers accept. The schema's own maximum is advisory."""
+    return _bounded_count(limit, "limit", MAX_LIMIT)
+
+
+
+def bounded_max_chars(max_chars: int | None) -> int:
+    """A tool read size. ``None`` asks for the default rather than the ceiling."""
+    if max_chars is None:
+        return DEFAULT_TOOL_READ_CHARS
+
+    return _bounded_count(max_chars, "max_chars", MAX_TOOL_READ_CHARS)

@@ -14,7 +14,7 @@ from typing import Any
 
 from pathguard import validate_relative_path
 
-from .config import DEFAULT_LIMIT, DEFAULT_TOOL_READ_CHARS
+from .config import DEFAULT_LIMIT, DEFAULT_TOOL_READ_CHARS, bounded_limit, bounded_max_chars
 from .errors import GatewayError, InvalidDocument
 from .gateway import KnowledgeGateway
 from .local import LocalKnowledge
@@ -101,7 +101,7 @@ class KnowledgeBase:
         other out: both are asked for the whole limit, then interleaved.
         """
         # The same ceiling as the Grimoire path; the schema's maximum is advisory.
-        limit = KnowledgeGateway._validate_limit(limit)
+        limit = bounded_limit(limit)
 
         # Invalid input must surface; a provider being down is tolerated below.
         query = KnowledgeGateway._validate_query(query)
@@ -133,7 +133,6 @@ class KnowledgeBase:
                 return found
 
         if grimoire_error is not None:
-            # An empty list would read as "no such knowledge".
             raise grimoire_error
 
         return []
@@ -158,7 +157,7 @@ class KnowledgeBase:
 
     def read_for_tool(self, source: str, path: str, max_chars: int = DEFAULT_TOOL_READ_CHARS) -> dict[str, Any]:
         if self._is_local(source):
-            max_chars = KnowledgeGateway._validate_max_chars(max_chars)
+            max_chars = bounded_max_chars(max_chars)
 
             # Echo the validated forms: the model cites and re-sends them.
             source = source.strip()

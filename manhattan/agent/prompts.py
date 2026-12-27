@@ -48,8 +48,10 @@ general programming questions, conversation, or things you already know
 well, answer directly instead of searching.
 
 Search is by keyword, not by meaning. Send the distinctive terms, not a
-sentence: "ssrf cloud metadata", never "how do I exploit SSRF?". Filler
-words narrow the search and can leave it with nothing.
+sentence: "ssrf cloud metadata", never "how do I exploit SSRF?". A sentence
+still works, because the search drops filler words and then tries the
+remaining terms separately, but it spends rounds the distinctive terms would
+have answered first.
 
 Normal workflow:
 1. Search first when you need knowledge from the local corpus.
@@ -57,13 +59,12 @@ Normal workflow:
 3. Read only the documents that are actually relevant.
 4. Answer using the retrieved knowledge and your own reasoning.
 
-An empty result has already been retried for you: the search drops filler
-words and then tries the remaining terms separately before reporting
-nothing. So do not ask again with fewer or broader words. Asking again is
-worth it only with genuinely different terms, such as the name of the tool
-or protocol rather than the technique. Otherwise keep tool use
-proportionate: one focused search and at most a couple of reads, and do not
-repeat a search that already answered."""
+An empty result means all of that widening already happened, so do not ask
+again with fewer or broader words. Asking again is worth it only with
+genuinely different terms, such as the name of the tool or protocol rather
+than the technique. Otherwise keep tool use proportionate: one focused
+search and at most a couple of reads, and do not repeat a search that
+already answered."""
         )
 
         if sources:

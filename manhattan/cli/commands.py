@@ -342,6 +342,22 @@ def _session_preview(path: Path, width: int = 60) -> str:
 
 
 
+def _sessions_named(saved: list[Path], target: str) -> list[Path]:
+    """Saved sessions ``target`` refers to, as a list position or as a timestamp. 
+    
+    The timestamp may be partial, but must be at least four digits to avoid matching a list position."""
+    if target.isdigit() and 1 <= int(target) <= len(saved):
+        return [saved[int(target) - 1]]
+
+    digits = "".join(character for character in target if character.isdigit())
+
+    if len(digits) < 4:
+        return []
+
+    return [path for path in saved if digits in path.stem.replace("-", "")]
+
+
+
 def _history_load(context: CommandContext, argv: list[str]) -> CommandResult:
     ui = context.ui
     saved = context.app.sessions.saved_sessions()
@@ -353,7 +369,7 @@ def _history_load(context: CommandContext, argv: list[str]) -> CommandResult:
     if not argv:
         rows = [(f"{index:>3}  {path.stem}", _session_preview(path)) for index, path in enumerate(saved, start=1)]
         ui.print_section(f"Saved sessions ({len(saved)})", rows)
-        ui.dim("  /history load <n|last> restores one into this session.")
+        ui.dim("  /history load <n|last|timestamp> restores one into this session.")
         return CONTINUE
 
     target = argv[0]
@@ -361,17 +377,17 @@ def _history_load(context: CommandContext, argv: list[str]) -> CommandResult:
     if target == "last":
         chosen = saved[-1]
     else:
-        try:
-            index = int(target)
-        except ValueError:
-            ui.error(f"Not a session number: {target}")
+        matches = _sessions_named(saved, target)
+
+        if not matches:
+            ui.error(f"No session {target}.", f"Run `/history load` for the {len(saved)} on disk.")
             return CONTINUE
 
-        if not 1 <= index <= len(saved):
-            ui.error(f"Session {index} does not exist (1-{len(saved)}).")
+        if len(matches) > 1:
+            ui.error(f"{target} matches {len(matches)} sessions.", "Use the number from `/history load`, or the full timestamp.")
             return CONTINUE
 
-        chosen = saved[index - 1]
+        chosen = matches[0]
 
     restored = context.app.load_session(chosen)
 
@@ -817,7 +833,7 @@ def build_registry() -> CommandRegistry:
     registry.register(Command(name="cmd", summary="Run a shell command on the host system.", handler=_handle_cmd, usage="/cmd <command>"))
     registry.register(
         Command(
-            name="history", summary="Inspect the conversation in this session.", handler=_handle_history, usage="/history [n | save | load [n|last]]", completer=_first_argument("save", "load")
+            name="history", summary="Inspect the conversation in this session.", handler=_handle_history, usage="/history [n | save | load [n|last|timestamp]]", completer=_first_argument("save", "load")
         )
     )
     registry.register(Command(name="retry", summary="Regenerate the response to your last message.", handler=_handle_retry, aliases=("regen",), usage="/retry"))
