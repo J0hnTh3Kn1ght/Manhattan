@@ -147,9 +147,11 @@ class Agent:
             return 0
 
         self.conversation.drop_reasoning(before=self._turn_start)
+        # Well under the mark, because the server reads the conversation again after every trim.
+        target = self.config.agent.context_warn_ratio * 0.7
         trimmed = 0
 
-        while self.context_stats().ratio >= self.config.agent.context_warn_ratio and self.conversation.elide_oldest_tool_result(before=self._turn_start):
+        while self.context_stats().ratio >= target and self.conversation.elide_oldest_tool_result(before=self._turn_start):
             trimmed += 1
 
         return trimmed
@@ -252,10 +254,12 @@ class Agent:
         tool_calls_made = 0
         prompt_tokens: int | None = None
         completion_tokens: int | None = None
+        answers: dict[tuple[str, str], str] = {}
+        repeats = 0
 
         # The final round never offers tools, which bounds the loop.
         for round_index in range(max_rounds + 1):
-            allow_tools = bool(specs) and round_index < max_rounds
+            allow_tools = bool(specs) and round_index < max_rounds and repeats < 2
 
             yield AssistantStarted(round_index=round_index)
 
@@ -283,15 +287,38 @@ class Agent:
                 return
 
             if result.text:
-                # Preamble before a tool call has already been rendered.
                 yield AssistantFinished(text=result.text, finish_reason=result.finish_reason, round_index=round_index)
 
-            self.conversation.add_assistant(result.text or None, tool_calls=result.tool_calls, reasoning=result.reasoning)
+            calls = [(call.name, call.arguments) for call in result.tool_calls]
+            repeats = repeats + 1 if all(key in answers for key in calls) else 0
 
-            for call in result.tool_calls:
+            # One round with nothing new gets the answers it already had. A second in a row means the model is stuck.
+            if repeats == 2:
+                if result.text:
+                    self.conversation.add_assistant(result.text)
+
+                continue
+
+            self.conversation.add_assistant(result.text or None, tool_calls=result.tool_calls, reasoning=result.reasoning)
+            # Saved above, so an interruption between tools must not record it again.
+            self._partial = []
+
+            for key, call in zip(calls, result.tool_calls):
                 self.cancellation.raise_if_cancelled()
+
+                if key in answers and len(answers[key]) <= max(1000, self._context_budget_chars()):
+                    self.conversation.add_tool_result(call, answers[key])
+                    continue
+
+                if call.name in ("workspace_write", "workspace_edit"):
+                    answers.clear()
+
                 tool_calls_made += 1
-                yield from self._run_tool(call)
+                yield from self._run_tool(call, cut_off=result.finish_reason == "length")
+                answer = self.conversation.messages[-1].content or ""
+
+                if '"saved": true' not in answer and "changed while the diff was under review" not in answer:
+                    answers[key] = answer
 
             if round_index + 1 == max_rounds:
                 yield AgentNotice("Tool budget reached; answering with what has been gathered.")
@@ -381,7 +408,7 @@ class Agent:
             reasoning="".join(reasoning).strip() or None,
         )
 
-    def _run_tool(self, call: ToolCall) -> Iterator[AgentEvent]:
+    def _run_tool(self, call: ToolCall, *, cut_off: bool = False) -> Iterator[AgentEvent]:
         # Checked against this session's tools: a disabled tool is refused too.
         if call.name not in self.tools.names:
             # An invented capability is reported to the model. Continuing...
@@ -395,8 +422,9 @@ class Agent:
         except ValueError as exc:
             presentation = self.tools.describe_call(call.name, {})
             yield ToolStarted(call_id=call.id, name=call.name, title=presentation.title, details=presentation.details)
-            self.conversation.add_tool_result(call, dumps({"error": str(exc)}, ensure_ascii=False))
-            yield ToolFailed(call_id=call.id, name=call.name, error="Malformed tool arguments.", detail=call.arguments[:400])
+            error = "The call reached the output limit and was cut off. Write a smaller file first, then extend it with workspace_edit." if cut_off else str(exc)
+            self.conversation.add_tool_result(call, dumps({"error": error}, ensure_ascii=False))
+            yield ToolFailed(call_id=call.id, name=call.name, error="The call reached the output limit." if cut_off else "Malformed tool arguments.", detail=call.arguments[:400])
             return
 
         presentation = self.tools.describe_call(call.name, arguments)

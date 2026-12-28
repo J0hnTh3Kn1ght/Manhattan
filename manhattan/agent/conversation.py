@@ -12,8 +12,6 @@ from time import time
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Iterator, Literal
 
-Role = Literal["system", "user", "assistant", "tool"]
-
 
 
 def estimate_tokens(text: str | None, chars_per_token: float) -> int:
@@ -48,7 +46,15 @@ class ToolCall:
         return data
 
     def to_wire(self) -> dict[str, Any]:
-        return {"id": self.id, "type": "function", "function": {"name": self.name, "arguments": self.arguments}}
+        arguments = self.arguments
+
+        try:
+            self.parsed_arguments()
+        except ValueError:
+            # One call with broken JSON makes llama-server reject the whole request.
+            arguments = "{}"
+
+        return {"id": self.id, "type": "function", "function": {"name": self.name, "arguments": arguments}}
 
 
 
@@ -56,7 +62,7 @@ class ToolCall:
 
 @dataclass
 class Message:
-    role: Role
+    role: Literal["system", "user", "assistant", "tool"]
     content: str | None = None
     tool_calls: tuple[ToolCall, ...] = ()
     tool_call_id: str | None = None
@@ -80,7 +86,7 @@ class Message:
         total = 4 + estimate_tokens(self.sent_content, chars_per_token) + estimate_tokens(self.reasoning, chars_per_token)
 
         for call in self.tool_calls:
-            total += estimate_tokens(call.name, chars_per_token) + estimate_tokens(call.arguments, chars_per_token)
+            total += estimate_tokens(call.name, chars_per_token) + estimate_tokens(call.to_wire()["function"]["arguments"], chars_per_token)
 
         return total
 
@@ -204,9 +210,7 @@ class Conversation:
         if system_prompt is not None:
             self._system_prompt = system_prompt
 
-        self._messages = [Message(role="system", content=self._system_prompt)]
-        self.last_prompt_tokens = None
-        self._measured = None
+        self.restore(())
 
     def restore(self, messages: Iterable[Message]) -> int:
         """Replace the conversation with loaded messages, keeping the pinned system prompt. Returns the restored count."""
@@ -223,7 +227,8 @@ class Conversation:
         estimate stands in until the next request is measured.
         """
         for message in self._messages[:before]:
-            if message.role == "tool" and not message.elided:
+            # Anything shorter than the stub would grow.
+            if message.role == "tool" and not message.elided and len(message.content or "") > 100:
                 message.elided = True
                 self.last_prompt_tokens = None
                 self._measured = None
@@ -264,6 +269,11 @@ class Conversation:
         if 0 <= mark < len(self._messages):
             del self._messages[mark:]
 
+            # The count included messages that are gone.
+            if self._measured is not None and self._measured > mark:
+                self.last_prompt_tokens = None
+                self._measured = None
+
     def last_user_content(self) -> str | None:
         """The text of the most recent user message, for /retry."""
         for message in reversed(self._messages):
@@ -292,24 +302,16 @@ class Conversation:
 
         for message in self._messages:
             if message.role == "assistant" and message.tool_calls:
-                unanswered = [call for call in message.tool_calls if call.id not in answered]
+                calls = tuple(call for call in message.tool_calls if call.id in answered)
 
-                if unanswered:
-                    if len(unanswered) == len(message.tool_calls):
-                        # Nothing was answered: drop the calls, keep any text already produced.
-                        if message.content and message.content.strip():
-                            keep.append(Message(role="assistant", content=message.content, created=message.created, interrupted=True))
-                        removed += 1
+                if len(calls) < len(message.tool_calls):
+                    removed += 1
+
+                    # Nothing was answered and no text was produced: nothing is left to keep.
+                    if not calls and not (message.content or "").strip():
                         continue
 
-                    message = Message(
-                        role="assistant",
-                        content=message.content,
-                        tool_calls=tuple(call for call in message.tool_calls if call.id in answered),
-                        created=message.created,
-                        interrupted=True,
-                    )
-                    removed += 1
+                    message = Message(role="assistant", content=message.content, tool_calls=calls, created=message.created, interrupted=True)
 
             keep.append(message)
 
