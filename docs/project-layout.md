@@ -202,4 +202,4 @@ A few things that are consistent on purpose, so new code matches.
 - **Comments explain why, not what.** Mostly single line. A long one that separates a theme sits between `#----` rules.
 - **Constants live where the policy lives,** and only become constants when they are reused across the project rather than in one function.
 - **Blank lines run 3, 5 and 1.** Three between top-level functions, five around a class, one between methods.
-- **Nothing in `manhattan/`, `knowledge/gateway/` or `workspace/` runs anything.** No `eval`, no `exec`, no `compile`, no `subprocess`, no `pty`, no `ctypes`. If you add code to any of those three, that constraint comes with it.
+- **Nothing the agent can reach in `manhattan/`, `knowledge/gateway/` or `workspace/` runs anything.** No `eval`, no `exec`, no `compile`, no `subprocess`, no `pty`, no `ctypes`. The one exception is `/cmd` in `cli/app.py`, which starts a shell and only you can type. If you add code to any of those three, that constraint comes with it.
