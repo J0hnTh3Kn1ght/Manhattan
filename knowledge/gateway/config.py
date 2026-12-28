@@ -106,11 +106,6 @@ LOCAL_MARKUP_EXTENSIONS: frozenset[str] = frozenset({".html", ".htm", ".xhtml"})
 # What a local source indexes and serves. PDFs and notebooks are absent: only Grimoire renders them, and it never sees a local source.
 LOCAL_DOCUMENT_EXTENSIONS: frozenset[str] = LOCAL_TEXT_EXTENSIONS | LOCAL_CODE_EXTENSIONS | LOCAL_MARKUP_EXTENSIONS
 
-# A minified bundle is one unreadable line that would dominate the index.
-MINIFIED_MARKER = ".min."
-
-HEADING_EXTENSIONS: frozenset[str] = frozenset({".md", ".markdown", ".mdx"})
-
 KNOWLEDGE_DIR = Path(__file__).resolve().parent.parent
 
 # Subdirectories of knowledge/ that hold code, not documents.

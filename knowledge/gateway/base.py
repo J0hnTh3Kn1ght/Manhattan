@@ -15,7 +15,7 @@ from typing import Any
 from pathguard import validate_relative_path
 
 from .config import DEFAULT_LIMIT, DEFAULT_TOOL_READ_CHARS, bounded_limit, bounded_max_chars
-from .errors import GatewayError, InvalidDocument
+from .errors import GatewayError
 from .gateway import KnowledgeGateway
 from .local import LocalKnowledge
 from .paths import bounded_read
@@ -191,9 +191,3 @@ class KnowledgeBase:
             },
             "grimoire": {"endpoint": self.grimoire.base_url, "available": grimoire_ok, "detail": grimoire_detail},
         }
-
-
-
-
-
-__all__ = ["KnowledgeBase", "InvalidDocument"]

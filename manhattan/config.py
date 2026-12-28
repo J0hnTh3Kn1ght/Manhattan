@@ -20,7 +20,6 @@ from .security import require_local_endpoint
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
-DEFAULT_CONFIG_FILE = PROJECT_ROOT / "config" / "agent.toml"
 USER_CONFIG_FILE = Path.home() / ".config" / "manhattan" / "agent.toml"
 
 
@@ -467,7 +466,7 @@ def load_config(path: Path | None = None, *, environ: dict[str, str] | None = No
     elif "MANHATTAN_CONFIG" in environ:
         candidates = [Path(environ["MANHATTAN_CONFIG"]).expanduser()]
     else:
-        candidates = [DEFAULT_CONFIG_FILE, USER_CONFIG_FILE]
+        candidates = [PROJECT_ROOT / "config" / "agent.toml", USER_CONFIG_FILE]
 
     config = load_files(candidate for candidate in candidates if candidate.is_file())
     _apply_env(config, environ)

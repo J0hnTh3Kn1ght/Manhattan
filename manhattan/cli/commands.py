@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from difflib import get_close_matches
-from functools import cache
 from pathlib import Path
 from shlex import split
 from dataclasses import dataclass, field, fields
@@ -47,30 +46,14 @@ class CommandContext:
 
 
 @dataclass(frozen=True)
-class CommandResult:
-    exit: bool = False
-
-
-
-
-
-CONTINUE = CommandResult()
-
-Handler = Callable[[CommandContext], CommandResult | None]
-ArgCompleter = Callable[[list[str]], Sequence[str]]
-
-
-
-
-
-@dataclass(frozen=True)
 class Command:
     name: str
     summary: str
-    handler: Handler
+    # Returns True to leave the app.
+    handler: Callable[[CommandContext], bool | None]
     aliases: tuple[str, ...] = ()
     usage: str = ""
-    completer: ArgCompleter | None = None
+    completer: Callable[[list[str]], Sequence[str]] | None = None
 
     @property
     def names(self) -> tuple[str, ...]:
@@ -190,7 +173,7 @@ class CommandRegistry:
 
 
 
-def _handle_help(context: CommandContext) -> CommandResult:
+def _handle_help(context: CommandContext) -> None:
     ui = context.ui
     registry = context.app.commands
 
@@ -199,7 +182,7 @@ def _handle_help(context: CommandContext) -> CommandResult:
             command = registry.resolve(context.argv[0].lstrip("/").lower())
         except UnknownCommand as exc:
             report_unknown(ui, exc)
-            return CONTINUE
+            return
 
         rows = [("usage", command.usage or f"/{command.name}")]
 
@@ -208,7 +191,7 @@ def _handle_help(context: CommandContext) -> CommandResult:
 
         rows.append(("about", command.summary))
         ui.print_section(f"/{command.name}", rows)
-        return CONTINUE
+        return
 
     rows = []
 
@@ -233,18 +216,16 @@ def _handle_help(context: CommandContext) -> CommandResult:
             ("Up / Down", "recall previous prompts"),
         ],
     )
-    return CONTINUE
 
 
 
-def _handle_cmd(context: CommandContext) -> CommandResult:
+def _handle_cmd(context: CommandContext) -> None:
     # context.raw keeps the quoting and whitespace the shell re-reads; the shlex-split argv has lost both.
     context.app.run_os_cmd(context.raw)
-    return CONTINUE
 
 
 
-def _handle_clear(context: CommandContext) -> CommandResult:
+def _handle_clear(context: CommandContext) -> None:
     context.agent.clear()
 
     if context.ui.interactive:
@@ -252,7 +233,6 @@ def _handle_clear(context: CommandContext) -> CommandResult:
 
     context.app.show_banner()
     context.ui.dim("Conversation cleared.")
-    return CONTINUE
 
 
 
@@ -273,7 +253,7 @@ def _reload_config(live: Config, fresh: Config) -> None:
 
 
 
-def _handle_reset(context: CommandContext) -> CommandResult:
+def _handle_reset(context: CommandContext) -> None:
     ui = context.ui
 
     try:
@@ -307,7 +287,6 @@ def _handle_reset(context: CommandContext) -> CommandResult:
 
     context.app.show_banner()
     ui.dim("Session reset: conversation cleared and configuration reloaded.")
-    return CONTINUE
 
 
 
@@ -358,19 +337,19 @@ def _sessions_named(saved: list[Path], target: str) -> list[Path]:
 
 
 
-def _history_load(context: CommandContext, argv: list[str]) -> CommandResult:
+def _history_load(context: CommandContext, argv: list[str]) -> None:
     ui = context.ui
     saved = context.app.sessions.saved_sessions()
 
     if not saved:
         ui.dim("No saved sessions found. Enable persistence with `/config set history.persist_session true`.")
-        return CONTINUE
+        return
 
     if not argv:
         rows = [(f"{index:>3}  {path.stem}", _session_preview(path)) for index, path in enumerate(saved, start=1)]
         ui.print_section(f"Saved sessions ({len(saved)})", rows)
         ui.dim("  /history load <n|last|timestamp> restores one into this session.")
-        return CONTINUE
+        return
 
     target = argv[0]
 
@@ -381,11 +360,11 @@ def _history_load(context: CommandContext, argv: list[str]) -> CommandResult:
 
         if not matches:
             ui.error(f"No session {target}.", f"Run `/history load` for the {len(saved)} on disk.")
-            return CONTINUE
+            return
 
         if len(matches) > 1:
             ui.error(f"{target} matches {len(matches)} sessions.", "Use the number from `/history load`, or the full timestamp.")
-            return CONTINUE
+            return
 
         chosen = matches[0]
 
@@ -394,11 +373,9 @@ def _history_load(context: CommandContext, argv: list[str]) -> CommandResult:
     if restored is not None:
         ui.dim(f"Loaded {restored} messages from {chosen.name}; the previous conversation was replaced.")
 
-    return CONTINUE
 
 
-
-def _handle_history(context: CommandContext) -> CommandResult:
+def _handle_history(context: CommandContext) -> None:
     ui = context.ui
     agent = context.agent
     argv = context.argv
@@ -406,7 +383,7 @@ def _handle_history(context: CommandContext) -> CommandResult:
     if argv and argv[0] == "save":
         if not context.config.history.persist_session:
             ui.dim("Session persistence is off. Enable it with `/config set history.persist_session true`.")
-            return CONTINUE
+            return
 
         # None: nothing to save, or a failure save_session already reported.
         record = context.app.save_session()
@@ -416,27 +393,28 @@ def _handle_history(context: CommandContext) -> CommandResult:
         elif not agent.conversation.visible_messages():
             ui.dim("Nothing to save yet.")
 
-        return CONTINUE
+        return
 
     if argv and argv[0] == "load":
-        return _history_load(context, argv[1:])
+        _history_load(context, argv[1:])
+        return
 
     messages = agent.conversation.visible_messages()
 
     if not messages:
         ui.dim("No messages in this session yet.")
-        return CONTINUE
+        return
 
     if argv:
         try:
             index = int(argv[0])
         except ValueError:
             ui.error(f"Not a message number: {argv[0]}")
-            return CONTINUE
+            return
 
         if not 1 <= index <= len(messages):
             ui.error(f"Message {index} does not exist (1-{len(messages)}).")
-            return CONTINUE
+            return
 
         message = messages[index - 1]
         ui.print_section(f"Message {index} · {message.role}", [("tokens", str(message.estimated_tokens(context.config.model.chars_per_token)))])
@@ -450,7 +428,7 @@ def _handle_history(context: CommandContext) -> CommandResult:
         for call in message.tool_calls:
             ui.dim(f"  tool call: {call.name} {call.arguments}")
 
-        return CONTINUE
+        return
 
     rows = []
 
@@ -459,35 +437,31 @@ def _handle_history(context: CommandContext) -> CommandResult:
 
     ui.print_section(f"Session history ({len(messages)} messages)", rows)
     ui.dim("  /history <n> shows one message in full.")
-    return CONTINUE
 
 
 
-def _handle_retry(context: CommandContext) -> CommandResult:
+def _handle_retry(context: CommandContext) -> None:
     conversation = context.agent.conversation
     content = conversation.last_user_content()
 
     if content is None:
         context.ui.dim("Nothing to retry yet.")
-        return CONTINUE
+        return
 
     conversation.drop_last_exchange()
     context.app.run_turn(content)
-    return CONTINUE
 
 
 
-def _handle_undo(context: CommandContext) -> CommandResult:
+def _handle_undo(context: CommandContext) -> None:
     if context.agent.conversation.drop_last_exchange():
         context.ui.dim("Removed the last exchange.")
     else:
         context.ui.dim("Nothing to undo.")
 
-    return CONTINUE
 
 
-
-def _handle_model(context: CommandContext) -> CommandResult:
+def _handle_model(context: CommandContext) -> None:
     config = context.config
     info = context.agent.server_info()
     window = context.agent.context_stats().limit
@@ -509,11 +483,10 @@ def _handle_model(context: CommandContext) -> CommandResult:
         rows.append(("backend", f"unreachable ({info.error})"))
 
     context.ui.print_section("Model", rows)
-    return CONTINUE
 
 
 
-def _handle_context(context: CommandContext) -> CommandResult:
+def _handle_context(context: CommandContext) -> None:
     stats = context.agent.context_stats()
     config = context.config
 
@@ -537,11 +510,9 @@ def _handle_context(context: CommandContext) -> CommandResult:
     if stats.ratio >= config.agent.context_warn_ratio:
         context.ui.notice("  Context is nearly full: older tool results are trimmed as needed, and /clear starts a fresh conversation.")
 
-    return CONTINUE
 
 
-
-def _handle_tools(context: CommandContext) -> CommandResult:
+def _handle_tools(context: CommandContext) -> None:
     registry = context.app.tools
     rows = []
 
@@ -559,18 +530,16 @@ def _handle_tools(context: CommandContext) -> CommandResult:
     if context.config.debug:
         context.ui.print_section("Explicitly forbidden", [("names", ", ".join(sorted(FORBIDDEN_TOOLS)))])
 
-    return CONTINUE
 
 
-
-def _handle_knowledge(context: CommandContext) -> CommandResult:
+def _handle_knowledge(context: CommandContext) -> None:
     ui = context.ui
     argv = context.argv
 
     if not argv:
         ui.print_section("Knowledge", [("/knowledge search <query>", "search the local corpus"), ("/knowledge read <source> <path>", "read one document")])
         ui.dim("  Browsing uses the same read-only gateway as the model.")
-        return CONTINUE
+        return
 
     action = argv[0].lower()
 
@@ -578,27 +547,27 @@ def _handle_knowledge(context: CommandContext) -> CommandResult:
         gateway = context.app.tools.knowledge_gateway
     except Exception as exc:  # noqa: BLE001
         ui.error("The Knowledge Gateway is unavailable.", str(exc))
-        return CONTINUE
+        return
 
     if action == "search":
         query = " ".join(argv[1:]).strip()
 
         if not query:
             ui.error("Usage: /knowledge search <query>")
-            return CONTINUE
+            return
 
         try:
             results = gateway.search(query=query, limit=context.config.agent.search_limit)
         except (GatewayError, ValueError) as exc:
             ui.error(f"Search failed: {exc}")
-            return CONTINUE
+            return
         except Exception as exc:  # noqa: BLE001
             ui.error(f"Search failed unexpectedly: {exc}", type(exc).__name__)
-            return CONTINUE
+            return
 
         if not results:
             ui.dim("No results.")
-            return CONTINUE
+            return
 
         ui.print_section(f"{len(results)} results", [])
 
@@ -611,12 +580,12 @@ def _handle_knowledge(context: CommandContext) -> CommandResult:
             if snippet:
                 ui.dim(f"    {snippet[:180]}")
 
-        return CONTINUE
+        return
 
     if action == "read":
         if len(argv) < 3:
             ui.error("Usage: /knowledge read <source> <path>")
-            return CONTINUE
+            return
 
         source = argv[1]
         path = " ".join(argv[2:])
@@ -625,24 +594,23 @@ def _handle_knowledge(context: CommandContext) -> CommandResult:
             document = gateway.read_for_tool(source=source, path=path, max_chars=context.config.agent.read_chars)
         except (GatewayError, ValueError) as exc:
             ui.error(f"Unable to read the document: {exc}")
-            return CONTINUE
+            return
         except Exception as exc:  # noqa: BLE001
             ui.error(f"Unable to read the document: {exc}", type(exc).__name__)
-            return CONTINUE
+            return
 
         ui.print_section(
             f"{source} / {path}", [("size", f"{document.get('content_chars', 0)} chars"), ("truncated", "yes" if document.get("truncated") else "no")]
         )
         ui.blank()
         ui.markdown(str(document.get("content", "")))
-        return CONTINUE
+        return
 
     ui.error(f"Unknown knowledge action: {action}")
-    return CONTINUE
 
 
 
-def _handle_config(context: CommandContext) -> CommandResult:
+def _handle_config(context: CommandContext) -> None:
     ui = context.ui
     config = context.config
     argv = context.argv
@@ -657,14 +625,14 @@ def _handle_config(context: CommandContext) -> CommandResult:
             ui.dim("  using built-in defaults")
 
         ui.dim("  /config set <key> <value> · /config save")
-        return CONTINUE
+        return
 
     action = argv[0].lower()
 
     if action == "set":
         if len(argv) < 3:
             ui.error("Usage: /config set <key> <value>")
-            return CONTINUE
+            return
 
         key = argv[1]
         value = " ".join(argv[2:])
@@ -673,12 +641,12 @@ def _handle_config(context: CommandContext) -> CommandResult:
             applied = apply_setting(config, key, value)
         except ConfigError as exc:
             ui.error(str(exc))
-            return CONTINUE
+            return
 
         context.app.session_settings[key] = value
         ui.dim(f"{key} = {applied}")
         context.app.on_config_changed()
-        return CONTINUE
+        return
 
     if action == "save":
         target = USER_CONFIG_FILE
@@ -695,22 +663,22 @@ def _handle_config(context: CommandContext) -> CommandResult:
             text = dump_toml(saved, baseline=load_files(beneath))
         except ConfigError as exc:
             ui.error(f"Nothing was saved: {exc}")
-            return CONTINUE
+            return
 
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(text, encoding="utf-8")
         except OSError as exc:
             ui.error("Unable to write the configuration file.", str(exc))
-            return CONTINUE
+            return
 
         ui.dim(f"Saved to {target}")
-        return CONTINUE
+        return
 
     if action == "get":
         if len(argv) < 2:
             ui.error("Usage: /config get <key>")
-            return CONTINUE
+            return
 
         try:
             ui.info(f"{argv[1]} = {get_setting(config, argv[1])}")
@@ -718,30 +686,26 @@ def _handle_config(context: CommandContext) -> CommandResult:
         except ConfigError as exc:
             ui.error(str(exc))
 
-        return CONTINUE
+        return
 
     ui.error(f"Unknown config action: {action}")
-    return CONTINUE
 
 
 
-def _handle_status(context: CommandContext) -> CommandResult:
+def _handle_status(context: CommandContext) -> None:
     context.app.show_status()
-    return CONTINUE
 
 
 
-def _handle_hardware(context: CommandContext) -> CommandResult:
+def _handle_hardware(context: CommandContext) -> None:
     context.ui.print_section("Hardware", detail_rows(context.app.hardware.snapshot()))
 
     if not context.config.hardware_monitoring.enabled:
         context.ui.dim("  The status bars are off; /config set hardware_monitoring.enabled true shows them.")
 
-    return CONTINUE
 
 
-
-def _handle_debug(context: CommandContext) -> CommandResult:
+def _handle_debug(context: CommandContext) -> None:
     config = context.config
     argv = context.argv
 
@@ -750,7 +714,7 @@ def _handle_debug(context: CommandContext) -> CommandResult:
             apply_setting(config, "debug", argv[0])
         except ConfigError as exc:
             context.ui.error(str(exc))
-            return CONTINUE
+            return
     else:
         config.debug = not config.debug
 
@@ -761,12 +725,10 @@ def _handle_debug(context: CommandContext) -> CommandResult:
     if config.debug:
         context.ui.dim("  Showing tool arguments, raw results, timings and token counts.")
 
-    return CONTINUE
 
 
-
-def _handle_exit(context: CommandContext) -> CommandResult:
-    return CommandResult(exit=True)
+def _handle_exit(context: CommandContext) -> bool:
+    return True
 
 
 
@@ -793,15 +755,9 @@ def _complete_config(argv: list[str]) -> Sequence[str]:
 
 
 
-def _first_argument(*choices: str) -> ArgCompleter:
+def _first_argument(*choices: str) -> Callable[[list[str]], Sequence[str]]:
     """A completer that offers ``choices`` for the first argument and nothing after it."""
     return lambda argv: () if argv else choices
-
-
-
-@cache
-def _command_names() -> tuple[str, ...]:
-    return tuple(command.name for command in build_registry())
 
 
 
@@ -826,7 +782,7 @@ def build_registry() -> CommandRegistry:
     registry = CommandRegistry()
 
     registry.register(
-        Command(name="help", summary="Show commands and key bindings.", handler=_handle_help, aliases=("?",), usage="/help [command]", completer=lambda argv: () if argv else _command_names())
+        Command(name="help", summary="Show commands and key bindings.", handler=_handle_help, aliases=("?",), usage="/help [command]", completer=lambda argv: () if argv else [command.name for command in registry])
     )
     registry.register(Command(name="clear", summary="Clear the conversation, keeping settings.", handler=_handle_clear, aliases=("new",), usage="/clear"))
     registry.register(Command(name="reset", summary="Reset the session and reload configuration from disk.", handler=_handle_reset, usage="/reset"))

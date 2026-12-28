@@ -66,7 +66,7 @@ class DocumentHTMLParser(HTMLParser):
     @staticmethod
     def _class_names(attrs: list[tuple[str, str | None]]) -> set[str]:
         for name, value in attrs:
-            if name.lower() == "class" and value:
+            if name == "class" and value:
                 return set(value.split())
 
         return set()
@@ -83,7 +83,6 @@ class DocumentHTMLParser(HTMLParser):
             self._segments.append((False, "\n"))
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        tag = tag.lower()
         classes = self._class_names(attrs)
 
         if not self.in_document:
@@ -116,14 +115,12 @@ class DocumentHTMLParser(HTMLParser):
         if not self.in_document or self._ignoring:
             return
 
-        if tag.lower() in HTML_BLOCK_ELEMENTS:
+        if tag in HTML_BLOCK_ELEMENTS:
             self._append_newline()
 
     def handle_endtag(self, tag: str) -> None:
         if not self.in_document:
             return
-
-        tag = tag.lower()
 
         if tag in self._VOID_TAGS:
             return
@@ -168,26 +165,10 @@ class DocumentHTMLParser(HTMLParser):
 
         # Collapse whitespace, but keep a whitespace-only node: it is the space between two inline elements.
         normalized = sub(r"[ \t\r\n]+", " ", data)
-
-        if normalized.strip():
-            self._segments.append((False, normalized))
-        elif normalized:
-            self._segments.append((False, " "))
+        self._segments.append((False, normalized if normalized.strip() else " "))
 
     def text(self) -> str:
-        rendered: list[str] = []
-
-        for preformatted, chunk in self._segments:
-            if preformatted:
-                rendered.append(chunk.replace("\r\n", "\n").replace("\r", "\n"))
-                continue
-
-            chunk = chunk.replace("\r\n", "\n").replace("\r", "\n")
-            chunk = sub(r"[ \t]+\n", "\n", chunk)
-            chunk = sub(r"\n[ \t]+", "\n", chunk)
-            rendered.append(chunk)
-
-        raw = "".join(rendered)
+        raw = "".join(chunk.replace("\r\n", "\n").replace("\r", "\n") for _, chunk in self._segments)
 
         if not any(preformatted for preformatted, _ in self._segments):
             raw = sub(r"\n{3,}", "\n\n", raw)
@@ -256,15 +237,8 @@ class KnowledgeGateway:
     # HTTP
     # ------------------------------------------------------------------
 
-    def _request(self, endpoint: str, *, params: dict[str, str] | None = None) -> str:
-        if not endpoint.startswith("/"):
-            endpoint = "/" + endpoint
-
-        url = self.base_url + endpoint
-
-        if params:
-            url += "?" + urlencode(params)
-
+    def _request(self, endpoint: str, *, params: dict[str, str]) -> str:
+        url = f"{self.base_url}{endpoint}?{urlencode(params)}"
         request = Request(url, method="GET", headers={"Accept": "application/json, text/html;q=0.9, */*;q=0.8"})
         max_bytes = 2_000_000
 

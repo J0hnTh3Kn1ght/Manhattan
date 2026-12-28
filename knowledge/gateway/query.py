@@ -26,12 +26,6 @@ STOPWORDS: frozenset[str] = frozenset(
     }
 )
 
-# Terms the broadest stage searches alone. Each costs one query per backend.
-MAX_FALLBACK_TERMS = 4
-
-# A one-character token carries no signal and matches almost everything.
-MIN_TERM_CHARS = 2
-
 
 
 def fold(text: str) -> str:
@@ -70,11 +64,8 @@ def plan(query: str) -> list[list[str]]:
         return []
 
     stages: list[list[str]] = [[folded]]
-
-    if not tokens:
-        return stages
-
-    content = [token for token in tokens if token.lower() not in STOPWORDS and len(token) >= MIN_TERM_CHARS]
+    # A one-character token carries no signal and matches almost everything.
+    content = [token for token in tokens if token.lower() not in STOPWORDS and len(token) >= 2]
 
     if not content:
         return stages
@@ -83,7 +74,7 @@ def plan(query: str) -> list[list[str]]:
         stages.append([" ".join(content)])
 
     if len(content) > 1:
-        # Longest first: a rare word discriminates better than a short one.
-        stages.append(sorted(content, key=len, reverse=True)[:MAX_FALLBACK_TERMS])
+        # Longest first: a rare word discriminates better than a short one. Only four, since each costs one query per backend.
+        stages.append(sorted(content, key=len, reverse=True)[:4])
 
     return stages

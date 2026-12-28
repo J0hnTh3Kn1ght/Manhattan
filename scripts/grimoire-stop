@@ -3,12 +3,7 @@
 # an instance started by hand is reported, not killed.
 set -eu
 
-SELF="$0"
-
-if command -v readlink >/dev/null 2>&1; then
-    SELF="$(readlink -f -- "$0" 2>/dev/null || printf '%s' "$0")"
-fi
-
+SELF="$(readlink -f -- "$0" 2>/dev/null || printf '%s' "$0")"
 ROOT="$(CDPATH='' cd -- "$(dirname -- "$SELF")/.." && pwd)"
 
 . "$ROOT/scripts/lib/manhattan-ui.sh"

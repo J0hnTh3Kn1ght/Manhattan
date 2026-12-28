@@ -261,19 +261,16 @@ class ManhattanApp:
         context = CommandContext(app=self, argv=argv, raw=raw)
 
         try:
-            result = command.handler(context)
+            return bool(command.handler(context))
         except KeyboardInterrupt:
             self.ui.notice("Cancelled.")
-            return False
         except Exception as exc:  # noqa: BLE001
             self.ui.error(f"/{command.name} failed.", f"{type(exc).__name__}: {exc}")
 
             if self.config.debug:
                 self.ui.console.print_exception()
 
-            return False
-
-        return bool(result and result.exit)
+        return False
 
     # main loop
 

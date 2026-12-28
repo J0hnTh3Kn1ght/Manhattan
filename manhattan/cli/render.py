@@ -162,7 +162,7 @@ class ConsoleRenderer:
         self._print(Text(f"✗ {message}", style="manhattan.fail"))
 
         if detail and self.config.debug:
-            self._print(Text(f"  {detail}", style="manhattan.detail"))
+            self.dim(f"  {detail}")
 
     def markdown(self, text: str) -> None:
         self._print(self._render_markdown(text))
@@ -247,7 +247,6 @@ class ConsoleRenderer:
             self._commit(self._stream.feed(event.text))
 
         self._commit(self._stream.flush())
-        self._clear_tail()
         self._streaming = False
         self._set_status("Working")
 
@@ -262,7 +261,7 @@ class ConsoleRenderer:
             self._details(event.details)
 
         if self.config.debug and event.arguments:
-            self._print(Text(f"  args: {event.arguments}", style="manhattan.detail"))
+            self.dim(f"  args: {event.arguments}")
 
         self._set_status(f"Running {event.name}")
 
@@ -278,7 +277,7 @@ class ConsoleRenderer:
             self._details(event.details)
 
         if self.config.debug and event.raw:
-            self._print(Text(f"  raw: {event.raw[:600]}", style="manhattan.detail"))
+            self.dim(f"  raw: {event.raw[:600]}")
 
         self._set_status("Working")
 
@@ -286,7 +285,7 @@ class ConsoleRenderer:
         self._print(Text.assemble(("✗ ", "manhattan.fail"), (event.error, "manhattan.fail")))
 
         if event.detail and self.config.debug:
-            self._print(Text(f"  {event.detail}", style="manhattan.detail"))
+            self.dim(f"  {event.detail}")
 
         self._set_status("Recovering")
 
@@ -295,7 +294,7 @@ class ConsoleRenderer:
     def _on_AgentNotice(self, event: AgentNotice) -> None:
         self._blank_live()
         self.blank()
-        self._print(Text(event.message, style="manhattan.notice"))
+        self.notice(event.message)
 
     def _on_AgentError(self, event: AgentError) -> None:
         self._finish_live()
@@ -305,12 +304,12 @@ class ConsoleRenderer:
         hint = ERROR_HINTS.get(event.kind)
 
         if hint and not self.config.debug:
-            self._print(Text(f"  {hint}", style="manhattan.detail"))
+            self.dim(f"  {hint}")
 
     def _on_TurnCancelled(self, event: TurnCancelled) -> None:
         self._commit(self._stream.flush())
         self._finish_live()
-        self._print(Text("⏸ Interrupted", style="manhattan.notice"))
+        self.notice("⏸ Interrupted")
 
     def _on_TurnFinished(self, event: TurnFinished) -> None:
         self._finish_live()
@@ -330,7 +329,7 @@ class ConsoleRenderer:
         if event.completion_tokens is not None:
             parts.append(f"output {event.completion_tokens} tok")
 
-        self._print(Text("  " + " · ".join(parts), style="manhattan.detail"))
+        self.dim("  " + " · ".join(parts))
 
     # live region
 
@@ -369,22 +368,15 @@ class ConsoleRenderer:
         self._blank_live()
 
         for block in blocks:
-            self._emit_block(block)
+            self.markdown(block)
 
     def _blank_live(self) -> None:
         if self._live is not None:
             self._live.update(self._body(Text("")))
 
     def _update_tail(self) -> None:
-        if self._live is None:
-            return
-
-        tail = self._stream.tail(self.config.ui.stream_tail_lines)
-        self._live.update(self._body(Text(tail) if tail else Text("")))
-
-    def _clear_tail(self) -> None:
         if self._live is not None:
-            self._live.update(self._body(self._indicator()))
+            self._live.update(self._body(Text(self._stream.tail(self.config.ui.stream_tail_lines))))
 
     def _finish_live(self) -> None:
         if self._live is not None:
@@ -413,9 +405,6 @@ class ConsoleRenderer:
         self.blank()
         self._print(Text("Manhattan", style="manhattan.label"))
         self._label_shown = True
-
-    def _emit_block(self, block: str) -> None:
-        self._print(self._render_markdown(block))
 
     def _render_markdown(self, text: str) -> Any:
         if not self.config.ui.markdown:

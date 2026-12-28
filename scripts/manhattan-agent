@@ -3,12 +3,7 @@
 set -eu
 
 # Resolve symlinks: the launcher is usually linked into ~/.local/bin.
-SELF="$0"
-
-if command -v readlink >/dev/null 2>&1; then
-    SELF="$(readlink -f -- "$0" 2>/dev/null || printf '%s' "$0")"
-fi
-
+SELF="$(readlink -f -- "$0" 2>/dev/null || printf '%s' "$0")"
 ROOT="$(CDPATH='' cd -- "$(dirname -- "$SELF")/.." && pwd)"
 
 if [ -x "$ROOT/.venv/bin/python" ]; then

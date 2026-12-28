@@ -16,10 +16,6 @@ from typing import Callable
 
 from ..config import HardwareConfig
 
-CPU_SENSORS = ("k10temp", "zenpower", "coretemp", "k8temp", "cpu_thermal")
-CPU_LABELS = ("Tdie", "Tctl", "Package id 0")
-GPU_LABELS = ("junction", "edge")
-
 GIB = 1 << 30
 
 
@@ -56,7 +52,7 @@ class GpuReading:
     @property
     def sensor(self) -> str | None:
         """The label the status line shows: junction first, since AMD throttles on it."""
-        for label in GPU_LABELS:
+        for label in ("junction", "edge"):
             if label in self.temperatures:
                 return label
 
@@ -149,7 +145,7 @@ def _hwmon_temperatures(hwmon: Path, kind: str = "input") -> dict[str, float]:
 def read_cpu_temperature(root: Path) -> tuple[float | None, float | None]:
     """The package temperature and its critical limit. k10temp publishes no limit."""
     for hwmon in sorted((root / "sys" / "class" / "hwmon").glob("hwmon*")):
-        if _read(hwmon / "name") not in CPU_SENSORS:
+        if _read(hwmon / "name") not in ("k10temp", "zenpower", "coretemp", "k8temp", "cpu_thermal"):
             continue
 
         temperatures = _hwmon_temperatures(hwmon)
@@ -157,7 +153,7 @@ def read_cpu_temperature(root: Path) -> tuple[float | None, float | None]:
         if not temperatures:
             continue
 
-        label = next((label for label in CPU_LABELS if label in temperatures), max(temperatures, key=temperatures.__getitem__))
+        label = next((label for label in ("Tdie", "Tctl", "Package id 0") if label in temperatures), max(temperatures, key=temperatures.__getitem__))
 
         return temperatures[label], _hwmon_temperatures(hwmon, "crit").get(label)
 

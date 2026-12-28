@@ -7,12 +7,7 @@
 #   manhattan-setup doctor          report what is installed
 set -eu
 
-SELF="$0"
-
-if command -v readlink >/dev/null 2>&1; then
-    SELF="$(readlink -f -- "$0" 2>/dev/null || printf '%s' "$0")"
-fi
-
+SELF="$(readlink -f -- "$0" 2>/dev/null || printf '%s' "$0")"
 ROOT="$(CDPATH='' cd -- "$(dirname -- "$SELF")/.." && pwd)"
 
 . "$ROOT/scripts/lib/manhattan-ui.sh"
@@ -286,13 +281,6 @@ ask() {
         [Nn]*) return 1 ;;
         *) [ "$2" = "Y" ] ;;
     esac
-}
-
-
-
-# Single-quote one argument so it survives `eval "set -- ..."` intact.
-shquote() {
-    printf '%s' "$1" | sed "s/'/'\\\\''/g; s/^/'/; s/\$/'/"
 }
 
 
@@ -1266,12 +1254,12 @@ download() {
         _pid=$!
         BACKGROUND_PIDS="$BACKGROUND_PIDS $_pid"
         _started="$(date +%s)"
-        _initial="$(file_size "$_part" 2>/dev/null || echo 0)"
+        _initial="$(file_size "$_part")"
         _last_pct=-10
         cursor_hide
 
         while kill -0 "$_pid" 2>/dev/null; do
-            _have="$(file_size "$_part" 2>/dev/null || echo 0)"
+            _have="$(file_size "$_part")"
             _elapsed=$(($(date +%s) - _started))
             _rate=0
 
@@ -2208,7 +2196,7 @@ remove_model() {
     _total=0
 
     for _shard in $_shards; do
-        _total=$((_total + $(file_size "$_shard" 2>/dev/null || echo 0)))
+        _total=$((_total + $(file_size "$_shard")))
     done
 
     mh_title "Remove model" "$(display_name "$_relative")"
@@ -2471,18 +2459,14 @@ cmd_restore() {
         die "Could not read the archive." "It may be corrupt or not a Manhattan backup."
     fi
 
-    _has_projects=0; [ -d "$_tmp/projects" ] && _has_projects=1
-    _has_config=0; [ -d "$_tmp/config" ] && _has_config=1
-    _has_index=0; [ -f "$_tmp/knowledge.db" ] && _has_index=1
-
-    if [ "$_has_projects" = 0 ] && [ "$_has_config" = 0 ] && [ "$_has_index" = 0 ]; then
+    if [ ! -d "$_tmp/projects" ] && [ ! -d "$_tmp/config" ] && [ ! -f "$_tmp/knowledge.db" ]; then
         rm -rf "$_tmp"
         die "This archive holds none of projects/, config/ or knowledge.db."
     fi
 
-    [ "$_has_projects" = 1 ] && mh_field "projects" "restore"
-    [ "$_has_config" = 1 ] && mh_field "config" "restore"
-    [ "$_has_index" = 1 ] && mh_field "index" "restore knowledge.db"
+    [ -d "$_tmp/projects" ] && mh_field "projects" "restore"
+    [ -d "$_tmp/config" ] && mh_field "config" "restore"
+    [ -f "$_tmp/knowledge.db" ] && mh_field "index" "restore knowledge.db"
     mh_blank
     mh_warn "This replaces the current projects/, config/ and knowledge index."
     mh_note "The current copies are kept beside them as .bak.<timestamp>."
@@ -2502,10 +2486,10 @@ cmd_restore() {
 
     _stamp="$(date +%Y%m%d-%H%M%S)"
 
-    [ "$_has_projects" = 1 ] && restore_dir "$_tmp/projects" "$ROOT/projects" "$_stamp"
-    [ "$_has_config" = 1 ] && restore_dir "$_tmp/config" "$ROOT/config" "$_stamp"
+    [ -d "$_tmp/projects" ] && restore_dir "$_tmp/projects" "$ROOT/projects" "$_stamp"
+    [ -d "$_tmp/config" ] && restore_dir "$_tmp/config" "$ROOT/config" "$_stamp"
 
-    if [ "$_has_index" = 1 ]; then
+    if [ -f "$_tmp/knowledge.db" ]; then
         mkdir -p "$STATE_DIR"
         [ -f "$KNOWLEDGE_INDEX" ] && mv "$KNOWLEDGE_INDEX" "$KNOWLEDGE_INDEX.bak.$_stamp"
         cp "$_tmp/knowledge.db" "$KNOWLEDGE_INDEX"
@@ -2531,9 +2515,10 @@ case "${1:-}" in
         ;;
     model | models)
         shift
-        _args=""
 
         for _arg in "$@"; do
+            shift
+
             case "$_arg" in
                 -y | --yes) ASSUME_YES=1 ;;
                 --dry-run) DRY_RUN=1 ;;
@@ -2542,11 +2527,11 @@ case "${1:-}" in
                     usage
                     exit 0
                     ;;
-                *) _args="$_args $(shquote "$_arg")" ;;
+                "") ;;
+                *) set -- "$@" "$_arg" ;;
             esac
         done
 
-        eval "set -- $_args"
         cmd_model "$@"
         exit 0
         ;;
@@ -2562,9 +2547,10 @@ case "${1:-}" in
     backup | restore)
         _command="$1"
         shift
-        _args=""
 
         for _arg in "$@"; do
+            shift
+
             case "$_arg" in
                 -y | --yes) ASSUME_YES=1 ;;
                 --dry-run) DRY_RUN=1 ;;
@@ -2572,11 +2558,10 @@ case "${1:-}" in
                     usage
                     exit 0
                     ;;
-                *) _args="$_args $(shquote "$_arg")" ;;
+                "") ;;
+                *) set -- "$@" "$_arg" ;;
             esac
         done
-
-        eval "set -- $_args"
 
         if [ "$_command" = backup ]; then
             cmd_backup "${1:-}"

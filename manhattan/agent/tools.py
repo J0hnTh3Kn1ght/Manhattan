@@ -219,7 +219,7 @@ class ToolRegistry:
             details += (str(project),) if project else ("all projects",)
             return ToolPresentation("workspace_search", details)
 
-        return ToolPresentation(name, ())
+        return ToolPresentation(name)
 
     def _describe_result(self, name: str, payload: dict[str, Any]) -> ToolPresentation:
         if name == "knowledge_search":
@@ -243,7 +243,7 @@ class ToolRegistry:
 
             return ToolPresentation(title, tuple(details))
 
-        if name == "knowledge_read":
+        if name in {"knowledge_read", "workspace_read"}:
             chars = payload.get("content_chars")
             chars = chars if isinstance(chars, int) else len(str(payload.get("content", "")))
             title = f"read {_human_size(chars)}"
@@ -251,23 +251,13 @@ class ToolRegistry:
             if payload.get("truncated"):
                 title += " (truncated)"
 
-            return ToolPresentation(title, ())
+            return ToolPresentation(title)
 
-        if name == "workspace_write":
+        if name in {"workspace_write", "workspace_edit"}:
             state = "created" if payload.get("created") else "updated"
             size = payload.get("bytes_written")
             size = size if isinstance(size, int) else 0
-            return ToolPresentation(f"{state}, {_human_size(size)}", ())
-
-        if name == "workspace_edit":
-            size = payload.get("bytes_written")
-            size = size if isinstance(size, int) else 0
-            return ToolPresentation(f"edited, {_human_size(size)}", ())
-
-        if name == "workspace_read":
-            chars = payload.get("content_chars")
-            chars = chars if isinstance(chars, int) else 0
-            return ToolPresentation(f"read {_human_size(chars)}", ())
+            return ToolPresentation(f"{'edited' if name == 'workspace_edit' else state}, {_human_size(size)}")
 
         if name == "workspace_search":
             found = payload.get("matches")
@@ -302,7 +292,7 @@ class ToolRegistry:
             details: list[str] = [str(item.get("path", "")) for item in files[:4] if isinstance(item, dict)]
             return ToolPresentation(title, tuple(details))
 
-        return ToolPresentation("done", ())
+        return ToolPresentation("done")
 
     # normalization
 
@@ -388,42 +378,34 @@ class ToolRegistry:
 
     def _truncate_payload(self, payload: dict[str, Any], limit: int) -> str | None:
         """Trim the free-text field to fit ``limit``, keeping valid JSON. ``None`` if impossible."""
-        trimmed = dict(payload)
-        content = trimmed.get("content")
+        content = payload.get("content")
 
-        if isinstance(content, str):
-            trimmed["truncated"] = True
+        if not isinstance(content, str):
+            return None
 
-            trimmed["content"] = ""
-            trimmed["content_chars"] = 0
-            overhead = len(dumps(trimmed, ensure_ascii=False)) + 16
-            keep = limit - overhead
+        trimmed = {**payload, "truncated": True, "content": "", "content_chars": 0}
+        keep = limit - len(dumps(trimmed, ensure_ascii=False)) - 16
 
-            # JSON escaping can inflate the slice, so converge over a few passes.
-            for _ in range(4):
-                if keep <= 0:
-                    break
+        # JSON escaping can inflate the slice, so converge over a few passes.
+        for _ in range(4):
+            if keep <= 0:
+                break
 
-                trimmed["content"] = content[:keep]
-                trimmed["content_chars"] = keep
-                encoded = dumps(trimmed, ensure_ascii=False)
-
-                if len(encoded) <= limit:
-                    return encoded
-
-                keep -= (len(encoded) - limit) + 16
-        else:
+            trimmed["content"] = content[:keep]
+            trimmed["content_chars"] = keep
             encoded = dumps(trimmed, ensure_ascii=False)
 
             if len(encoded) <= limit:
                 return encoded
+
+            keep -= (len(encoded) - limit) + 16
 
         return None
 
     @staticmethod
     def _failure(message: str, duration_ms: float, *, detail: str | None = None, raw: str | None = None) -> ToolOutcome:
         content = raw or dumps({"error": message}, ensure_ascii=False)
-        return ToolOutcome(ok=False, content=content, presentation=ToolPresentation(message, ()), duration_ms=duration_ms, error=message, detail=detail)
+        return ToolOutcome(ok=False, content=content, presentation=ToolPresentation(message), duration_ms=duration_ms, error=message, detail=detail)
 
 
 

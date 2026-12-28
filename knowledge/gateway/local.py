@@ -17,7 +17,6 @@ from typing import Any, Iterator
 
 from .config import (
     EXCLUDED_KNOWLEDGE_DIRS,
-    HEADING_EXTENSIONS,
     LOCAL_DOCUMENT_EXTENSIONS,
     LOCAL_MARKUP_EXTENSIONS,
     KNOWLEDGE_DIR,
@@ -25,7 +24,6 @@ from .config import (
     MAX_LOCAL_DOCUMENT_BYTES,
     MAX_SNIPPET_CHARS,
     MAX_TITLE_CHARS,
-    MINIFIED_MARKER,
     SKIPPED_SUBDIRS,
 )
 from pathguard import validate_segment_name
@@ -33,7 +31,7 @@ from pathguard import validate_segment_name
 from .errors import InvalidDocument, KnowledgeUnavailable
 from .markup import decode, text_of
 from .paths import read_document, resolve_document
-from .query import fold, MIN_TERM_CHARS, terms_of
+from .query import fold, terms_of
 
 
 
@@ -72,7 +70,7 @@ def _title_of(path: Path, text: str) -> str:
     Only Markdown is asked for a heading. Everywhere else "#" opens a comment,
     so a shebang or a "generated, do not edit" banner would become the title.
     """
-    if path.suffix.lower() in HEADING_EXTENSIONS:
+    if path.suffix.lower() in (".md", ".markdown", ".mdx"):
         for line in text.splitlines():
             stripped = line.strip()
 
@@ -104,7 +102,7 @@ def _snippet(text: str, query: str) -> str:
     """A short window around the first query term found."""
     flat = sub(r"\s+", " ", text).strip()
     # Not terms_of: those are folded, and the raw spelling is what matches an accented body on the first pass.
-    terms = [t for t in split(r"\W+", query) if len(t) >= MIN_TERM_CHARS]
+    terms = [t for t in split(r"\W+", query) if len(t) >= 2]
     lowered = flat.lower()
     position = -1
 
@@ -178,7 +176,7 @@ class LocalKnowledge:
                 continue
 
             try:
-                found.append(validate_segment_name(name, label="source"))
+                found.append(_validate_source(name))
             except ValueError:
                 continue
 
@@ -250,7 +248,8 @@ class LocalKnowledge:
 
     @staticmethod
     def _indexable(file: Path) -> bool:
-        return file.suffix.lower() in LOCAL_DOCUMENT_EXTENSIONS and MINIFIED_MARKER not in file.name.lower()
+        # A minified bundle is one unreadable line that would dominate the index.
+        return file.suffix.lower() in LOCAL_DOCUMENT_EXTENSIONS and ".min." not in file.name.lower()
 
     # ------------------------------------------------------------------
     # Index
@@ -329,9 +328,6 @@ class LocalKnowledge:
         return self.index_path.exists()
 
     def index_summary(self) -> dict[str, int]:
-        if not self.indexed:
-            return {}
-
         try:
             with self._connect() as connection:
                 rows = connection.execute("select source, count(*) as n from docs group by source order by source").fetchall()

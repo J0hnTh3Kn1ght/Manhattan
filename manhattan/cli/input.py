@@ -97,21 +97,9 @@ class CommandCompleter(Completer):
         if "\n" in text:
             return
 
-        if not text.lstrip().startswith("/"):
-            return
+        current = "" if text.endswith(" ") else text.rstrip().split(" ")[-1]
 
-        candidates = self.registry.complete(text)
-
-        if not candidates:
-            return
-
-        word = text.rstrip()
-        current = word.split(" ")[-1] if " " in word else word
-
-        if text.endswith(" "):
-            current = ""
-
-        for candidate, description in candidates:
+        for candidate, description in self.registry.complete(text):
             yield Completion(candidate, start_position=-len(current), display=candidate, display_meta=description or None)
 
 
@@ -131,7 +119,6 @@ class InputResult:
 class InputSession:
     def __init__(self, config: Config, registry: CommandRegistry, history: History, style: Style, *, context_hint: Callable[[], str] | None = None, hardware: HardwareMonitor | None = None) -> None:
         self.config = config
-        self.registry = registry
         self.context_hint = context_hint
         self.hardware = hardware
 

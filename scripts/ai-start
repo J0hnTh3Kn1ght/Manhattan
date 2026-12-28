@@ -2,12 +2,7 @@
 # Start the local Manhattan model server.
 set -eu
 
-SELF="$0"
-
-if command -v readlink >/dev/null 2>&1; then
-    SELF="$(readlink -f -- "$0" 2>/dev/null || printf '%s' "$0")"
-fi
-
+SELF="$(readlink -f -- "$0" 2>/dev/null || printf '%s' "$0")"
 ROOT="$(CDPATH='' cd -- "$(dirname -- "$SELF")/.." && pwd)"
 
 . "$ROOT/scripts/lib/manhattan-ui.sh"
@@ -134,11 +129,7 @@ probe_health() {
 # The service log since this start. One second of slack, so a line written in the same second as the start is not missed.
 # $1 bounds it to the last N lines.
 journal_since_start() {
-    if [ -n "${1:-}" ]; then
-        journalctl --user -u "$SERVICE" --since "@$(( started - 1 ))" --no-pager -o cat -n "$1" 2>/dev/null || printf ''
-    else
-        journalctl --user -u "$SERVICE" --since "@$(( started - 1 ))" --no-pager -o cat 2>/dev/null || printf ''
-    fi
+    journalctl --user -u "$SERVICE" --since "@$(( started - 1 ))" --no-pager -o cat ${1:+-n "$1"} 2>/dev/null || true
 }
 
 

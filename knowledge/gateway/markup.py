@@ -15,14 +15,6 @@ from re import IGNORECASE, search, sub
 
 from .config import HTML_BLOCK_ELEMENTS, HTML_DISCARDED_ELEMENTS, MAX_TITLE_CHARS
 
-# A page declares its encoding in <head>; past this the bytes are body.
-CHARSET_SCAN_BYTES = 2048
-
-# <meta charset="..."> and the Content-Type form. Anchored to the tag, since [^>]* cannot cross one.
-# A charset in a comment or a URL must not decide the page: latin-1 rejects no byte, so a wrong guess is silent mojibake.
-# Not precompiled: binding the name "compile" is what test_boundary refuses.
-CHARSET_PATTERN = rb"""<meta[^>]*?charset\s*=\s*["']?\s*([A-Za-z0-9_.:-]+)"""
-
 
 
 
@@ -111,7 +103,11 @@ def decode(data: bytes) -> str:
     with wrong accents but is never lost.
     """
     candidates: list[str] = []
-    declared = search(CHARSET_PATTERN, data[:CHARSET_SCAN_BYTES], IGNORECASE)
+
+    # <meta charset="..."> and the Content-Type form, only in the first bytes: a page declares its encoding in <head>.
+    # Anchored to the tag, since [^>]* cannot cross one. A charset in a comment or a URL must not decide the page:
+    # latin-1 rejects no byte, so a wrong guess is silent mojibake.
+    declared = search(rb"""<meta[^>]*?charset\s*=\s*["']?\s*([A-Za-z0-9_.:-]+)""", data[:2048], IGNORECASE)
 
     if declared is not None:
         candidates.append(declared.group(1).decode("ascii", "ignore"))

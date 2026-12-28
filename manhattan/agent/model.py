@@ -60,8 +60,8 @@ class ToolCallAssembler:
     """
 
     def __init__(self) -> None:
+        # In arrival order, which a dict keeps.
         self._slots: dict[int, dict[str, Any]] = {}
-        self._order: list[int] = []
 
     def feed(self, deltas: tuple[dict[str, Any], ...]) -> None:
         for delta in deltas:
@@ -71,15 +71,9 @@ class ToolCallAssembler:
             index = delta.get("index")
 
             if not isinstance(index, int):
-                index = self._order[-1] if self._order else 0
+                index = next(reversed(self._slots), 0)
 
-            slot = self._slots.get(index)
-
-            if slot is None:
-                slot = {"id": "", "name": "", "arguments": ""}
-                self._slots[index] = slot
-                self._order.append(index)
-
+            slot = self._slots.setdefault(index, {"id": "", "name": "", "arguments": ""})
             call_id = delta.get("id")
 
             if isinstance(call_id, str) and call_id:
@@ -107,8 +101,7 @@ class ToolCallAssembler:
         total = 0
         active: str | None = None
 
-        for index in self._order:
-            slot = self._slots[index]
+        for slot in self._slots.values():
             total += len(slot["arguments"])
             name = slot["name"].strip()
 
@@ -120,8 +113,7 @@ class ToolCallAssembler:
     def build(self) -> tuple[ToolCall, ...]:
         calls: list[ToolCall] = []
 
-        for position, index in enumerate(self._order):
-            slot = self._slots[index]
+        for position, slot in enumerate(self._slots.values()):
             name = slot["name"].strip()
 
             if not name:
@@ -211,18 +203,16 @@ class LlamaServerClient:
 
     # request building
 
-    def build_payload(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None, *, allow_tools: bool, stream: bool = True, max_tokens: int | None = None) -> dict[str, Any]:
+    def build_payload(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None, *, allow_tools: bool, max_tokens: int | None = None) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "model": self.config.name,
             "messages": messages,
             "temperature": self.config.temperature,
             "top_p": self.config.top_p,
             "max_tokens": max_tokens or self.config.max_output_tokens,
-            "stream": stream,
+            "stream": True,
+            "stream_options": {"include_usage": True},
         }
-
-        if stream:
-            payload["stream_options"] = {"include_usage": True}
 
         if tools:
             payload["tools"] = tools
@@ -234,13 +224,13 @@ class LlamaServerClient:
     # streaming
 
     def stream_chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None, *, cancellation: Cancellation | None = None, allow_tools: bool = True, max_tokens: int | None = None) -> Iterator[StreamDelta]:
+        cancellation = cancellation or Cancellation()
         payload = self.build_payload(messages, tools, allow_tools=allow_tools, max_tokens=max_tokens)
         body = dumps(payload, ensure_ascii=False).encode("utf-8")
 
         request = Request(self.config.chat_url, data=body, method="POST", headers={"Content-Type": "application/json", "Accept": "text/event-stream"})
 
-        if cancellation is not None:
-            cancellation.raise_if_cancelled()
+        cancellation.raise_if_cancelled()
 
         try:
             response = urlopen(request, timeout=self.config.request_timeout)
@@ -252,28 +242,24 @@ class LlamaServerClient:
             raise TransportError("llama-server did not respond in time.", detail=str(exc)) from exc
 
         try:
-            if cancellation is None:
-                yield from self._read_stream(response)
-            else:
-                with cancellation.attach(response.close):
-                    yield from self._read_stream(response, cancellation)
+            with cancellation.attach(response.close):
+                yield from self._read_stream(response, cancellation)
         finally:
             try:
                 response.close()
             except Exception:  # noqa: BLE001 - teardown must not mask errors
                 pass
 
-    def _read_stream(self, response: Any, cancellation: Cancellation | None = None) -> Iterator[StreamDelta]:
+    def _read_stream(self, response: Any, cancellation: Cancellation) -> Iterator[StreamDelta]:
         while True:
-            if cancellation is not None and cancellation.cancelled:
-                raise TurnCancelled()
+            cancellation.raise_if_cancelled()
 
             try:
                 raw_line = response.readline()
             except Exception as exc:  # noqa: BLE001 - see below
                 # Cancelling closes the socket mid-read, which http.client can surface as almost anything.
                 # After cancel() all mean a clean stop.
-                if cancellation is not None and cancellation.cancelled:
+                if cancellation.cancelled:
                     raise TurnCancelled() from exc
 
                 if isinstance(exc, (OSError, ValueError, HTTPException)):
@@ -353,7 +339,7 @@ def _rejection_error(exc: HTTPError) -> ManhattanError:
         parsed = loads(body)
         if isinstance(parsed, dict) and isinstance(parsed.get("error"), dict):
             error = parsed["error"]
-    except (JSONDecodeError, TypeError, ValueError):
+    except ValueError:
         pass
 
     kind = error.get("type")
