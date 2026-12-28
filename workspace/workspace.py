@@ -211,7 +211,7 @@ class Workspace:
 
         return tuple(found)
 
-    def _project_root(self, project: str) -> Path:
+    def _project_root(self, project: str, *, must_exist: bool = True) -> Path:
         project = _validate_project(project)
         candidate = self.root / project
 
@@ -225,7 +225,8 @@ class Workspace:
         except ValueError as exc:
             raise WorkspaceRefused("Project escapes the workspace root.") from exc
 
-        if not candidate.is_dir():
+        # A write may name a project that is not there yet, but never one projects() hides.
+        if project in FORBIDDEN_DIRS or (not candidate.is_dir() and (must_exist or candidate.exists())):
             raise WorkspaceRefused(f"Unknown project: {project}")
 
         return candidate
@@ -316,7 +317,8 @@ class Workspace:
         else:
             roots = [self._project_root(str(project))]
 
-        comparable = needle if case_sensitive else needle.lower()
+        normalize = str if case_sensitive else str.lower
+        comparable = normalize(needle)
         matches: list[dict[str, Any]] = []
         scanned = 0
         truncated = False
@@ -345,11 +347,11 @@ class Workspace:
                     continue
 
                 # One scan of the whole file before paying for a line-by-line pass.
-                if comparable not in (text if case_sensitive else text.lower()):
+                if comparable not in normalize(text):
                     continue
 
                 for number, line in enumerate(text.splitlines(), start=1):
-                    if comparable not in (line if case_sensitive else line.lower()):
+                    if comparable not in normalize(line):
                         continue
 
                     # Before appending, not after: a last match landing exactly on the ceiling left nothing behind.
@@ -393,7 +395,7 @@ class Workspace:
 
     def _locate(self, project: str, path: str, *, must_exist: bool) -> tuple[str, str, Path]:
         """Validate once and resolve to ``(project, relative path, real path)``."""
-        root = self._project_root(project)
+        root = self._project_root(project, must_exist=must_exist)
         relative = validate_relative_path(path)
         _check_writable_name(Path(*relative.parts))
 
@@ -416,6 +418,11 @@ class Workspace:
         if candidate.is_dir():
             raise WorkspaceRefused(f"{project}/{path} is a directory.")
 
+        parent = next(parent for parent in candidate.parents if parent.exists())
+
+        if not parent.is_dir():
+            raise WorkspaceRefused(f"{parent.name} is a file, so {project}/{path} cannot be created inside it.")
+
         previous: str | None = None
 
         if candidate.is_file():
@@ -425,7 +432,12 @@ class Workspace:
                 # An unreadable existing file would make the diff a lie.
                 raise WorkspaceRefused(f"{project}/{path} exists but is not readable UTF-8 text; refusing to overwrite it.") from None
 
-        return (WriteRequest(project=project, path=path, content=content, previous=previous), candidate)
+        if content == previous:
+            raise WorkspaceRefused(f"{project}/{path} already has exactly this content.")
+
+        new_project = not (self.root / project).is_dir()
+
+        return (WriteRequest(project=project, path=path, content=content, previous=previous, new_project=new_project), candidate)
 
     def write(self, project: str, path: str, content: str) -> WriteResult:
         """Propose a write and perform it if approved. Raises :class:`WriteDenied` otherwise."""

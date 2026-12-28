@@ -15,7 +15,7 @@ This is the part you are most likely to want shaped to your own taste, so it com
 
 ## How a write happens
 
-The agent works inside `projects/<name>/`. One folder per project, nothing above it, no second root.
+The agent works inside `projects/<name>/`. One folder per project, nothing above it, no second root. Writing to a project that does not exist yet creates it, and the approval prompt says `new project` so a mistyped name does not slip by. Decline and no folder is made.
 
 ```
 projects/

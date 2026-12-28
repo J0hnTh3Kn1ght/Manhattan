@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from .config import MAX_EDITS_PER_CALL, MIN_SEARCH_CHARS
-from .errors import WorkspaceError, WorkspaceRefused, WriteDenied
+from .errors import WorkspaceError, WriteDenied
 from .workspace import Workspace
 
 WORKSPACE_TOOLS: list[dict[str, Any]] = [
@@ -74,12 +74,13 @@ WORKSPACE_TOOLS: list[dict[str, Any]] = [
                 "Write a file in one of the operator's projects, replacing "
                 "its entire contents. The operator is shown the change and "
                 "must approve it before anything is saved, so send complete "
-                "file content and never a fragment or a placeholder."
+                "file content and never a fragment or a placeholder. "
+                "Folders are created as needed, including the project itself."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "project": {"type": "string", "description": "Project name."},
+                    "project": {"type": "string", "description": "Project name. A name that does not exist yet starts a new project."},
                     "path": {"type": "string", "description": "File path relative to the project root."},
                     "content": {"type": "string", "description": "The complete new contents of the file."},
                 },
@@ -162,7 +163,7 @@ class WorkspaceToolDispatcher:
         except WriteDenied as exc:
             # Retrying the identical write would be declined again.
             return {"error": f"Write declined ({str(exc).rstrip('.')}). Do not retry the same change; ask what they would prefer instead."}
-        except (WorkspaceError, WorkspaceRefused, ValueError, TypeError) as exc:
+        except (WorkspaceError, ValueError, TypeError) as exc:
             return {"error": str(exc)}
 
     # handlers

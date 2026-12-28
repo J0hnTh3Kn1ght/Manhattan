@@ -22,6 +22,8 @@ class WriteRequest:
     content: str
     # None when the file would be created.
     previous: str | None = None
+    # True when approving also creates the project folder.
+    new_project: bool = False
     _diffs: dict[int, tuple[str, ...]] = field(default_factory=dict, init=False, repr=False, compare=False)
 
     @property
@@ -58,6 +60,10 @@ class WriteRequest:
                 removed += 1
 
         state = "new file" if self.is_new else "modified"
+
+        if self.new_project:
+            state = f"new project, {state}"
+
         return f"{state}, +{added} -{removed}"
 
 
