@@ -40,7 +40,7 @@
 It was built for legitimate cybersecurity work, and built so that work does not get stonewalled halfway through a question. Security research, reverse engineering, a private codebase, exploit development, a lab with no route out. The model is yours and it runs on your hardware, so there is no remote policy layer sitting between you and it, deciding which half of your job it is comfortable with.
 
 > [!WARNING]
-> Nothing here is permission to do anything. Manhattan does not filter what you ask it, which is the point and also the catch. You are responsible for every command you run and every target you touch, and "the model suggested it" has never been a defence. Test what you own or what you have written authorization to test, keep that authorization somewhere you can find it again, and if you are unsure whether something is in scope, treat it as out of scope. Use this to learn, to defend, and to break things that belong to you.
+> Nothing here is permission to do anything. Manhattan does not filter what you ask it. You are responsible for every command you run and every target you touch, and "the model suggested it" has never been a defence. Test what you own or what you have written authorization to test, keep that authorization somewhere you can find it again, and if you are unsure whether something is in scope, consider this outside the scope. Use this to learn, to defend yourself, and to create things that break what is yours.
 
 ### What it does
 
