@@ -65,11 +65,7 @@ def _stem_title(path: Path) -> str:
 
 
 def _title_of(path: Path, text: str) -> str:
-    """First Markdown heading, else the filename.
-
-    Only Markdown is asked for a heading. Everywhere else "#" opens a comment,
-    so a shebang or a "generated, do not edit" banner would become the title.
-    """
+    """First heading of a Markdown file, else the filename."""
     if path.suffix.lower() in (".md", ".markdown", ".mdx"):
         for line in text.splitlines():
             stripped = line.strip()
@@ -101,7 +97,7 @@ def _indexable_text(path: Path, raw: str) -> tuple[str, str]:
 def _snippet(text: str, query: str) -> str:
     """A short window around the first query term found."""
     flat = sub(r"\s+", " ", text).strip()
-    # Not terms_of: those are folded, and the raw spelling is what matches an accented body on the first pass.
+    # Unfolded, to match the text as written.
     terms = [t for t in split(r"\W+", query) if len(t) >= 2]
     lowered = flat.lower()
     position = -1
@@ -112,11 +108,11 @@ def _snippet(text: str, query: str) -> str:
         if position >= 0:
             break
 
-    # Folding a 200k body costs ~10ms and rows matched on title reach here routinely, so it is skipped unless an accent could be what hid the term.
+    # Accents are folded only when the text or the query has some.
     if position < 0 and not (lowered.isascii() and query.isascii()):
         folded = fold(lowered)
 
-        # Length-preserving only
+        # A fold that changes the length would move the position.
         if len(folded) == len(lowered):
             for term in terms:
                 position = folded.find(fold(term.lower()))
@@ -135,11 +131,7 @@ def _snippet(text: str, query: str) -> str:
 
 
 def _fts_query(raw: str) -> str:
-    """Build an FTS5 MATCH expression with every token quoted, so input is never operator syntax.
-
-    Tokenized by query.terms_of, so the terms are the ones the planner widens
-    with and accents are folded in exactly one place.
-    """
+    """Build an FTS5 MATCH expression with every token quoted, so input is never operator syntax."""
     tokens = terms_of(raw)
 
     if not tokens:
@@ -152,13 +144,9 @@ def _fts_query(raw: str) -> str:
 
 
 class LocalKnowledge:
-    def __init__(self, root: Path | None = None, index_path: Path | None = None) -> None:
-        self.root = (root or KNOWLEDGE_DIR).resolve()
-        self.index_path = index_path or KNOWLEDGE_INDEX_PATH
-
-    # ------------------------------------------------------------------
-    # Sources
-    # ------------------------------------------------------------------
+    def __init__(self) -> None:
+        self.root = KNOWLEDGE_DIR.resolve()
+        self.index_path = KNOWLEDGE_INDEX_PATH
 
     def sources(self) -> tuple[str, ...]:
         if not self.root.is_dir():
@@ -208,16 +196,8 @@ class LocalKnowledge:
 
         return candidate
 
-    # ------------------------------------------------------------------
-    # Walking
-    # ------------------------------------------------------------------
-
     def _walk(self, source_root: Path) -> Iterator[Path]:
-        """Every file under a source the index may consider, indexable or not.
-
-        The caller applies the type policy, so what the walk rejected can be
-        counted and reported rather than vanishing.
-        """
+        """Every file under a source, indexable or not, so the caller can count what it leaves out."""
         stack = [source_root]
 
         while stack:
@@ -240,7 +220,7 @@ class LocalKnowledge:
                     stack.append(entry)
                     continue
 
-                # A dotfile is configuration, not knowledge, and .env lives among them.
+                # Dotfiles are configuration, not knowledge.
                 if entry.name.startswith("."):
                     continue
 
@@ -248,19 +228,12 @@ class LocalKnowledge:
 
     @staticmethod
     def _indexable(file: Path) -> bool:
-        # A minified bundle is one unreadable line that would dominate the index.
+        # A minified bundle is not a document.
         return file.suffix.lower() in LOCAL_DOCUMENT_EXTENSIONS and ".min." not in file.name.lower()
-
-    # ------------------------------------------------------------------
-    # Index
-    # ------------------------------------------------------------------
 
     @contextmanager
     def _connect(self, create: bool = False) -> Iterator[Connection]:
-        """Open the index, committing and closing on the way out.
-
-        sqlite3's own context manager leaves the handle open, leaking a descriptor.
-        """
+        """Open the index, committing and closing on the way out."""
         if create:
             self.index_path.parent.mkdir(parents=True, exist_ok=True)
         elif not self.index_path.exists():
@@ -276,13 +249,15 @@ class LocalKnowledge:
             connection.close()
 
     def reindex(self) -> IndexStats:
-        """Rebuild the index from scratch, so deleted files leave no stale rows."""
+        """Rebuild the index from scratch."""
         sources = self.sources()
         documents = 0
         skipped = 0
         unsupported: Counter[str] = Counter()
 
         with self._connect(create=True) as connection:
+            # One transaction, so an interrupted rebuild keeps the previous index.
+            connection.execute("begin")
             connection.execute("drop table if exists docs")
             connection.execute("create virtual table docs using fts5(source, title, path, body, tokenize='unicode61')")
 
@@ -290,6 +265,13 @@ class LocalKnowledge:
                 source_root = self.root / source
 
                 for file in self._walk(source_root):
+                    relative = file.relative_to(source_root).as_posix()
+
+                    # Reading refuses any other name.
+                    if not relative.isprintable():
+                        skipped += 1
+                        continue
+
                     if not self._indexable(file):
                         unsupported[file.suffix.lower() or file.name] += 1
                         continue
@@ -311,14 +293,13 @@ class LocalKnowledge:
                         skipped += 1
                         continue
 
-                    relative = file.relative_to(source_root).as_posix()
                     title, body = _indexable_text(file, text)
 
                     # Enough for snippets without copying the whole corpus into the index.
                     connection.execute("insert into docs (source, title, path, body) values (?, ?, ?, ?)", (source, title, relative, body[:200_000]))
                     documents += 1
 
-        # Commonest first, then alphabetical, so two runs over one tree read the same.
+        # Commonest first, then alphabetical.
         ranked = tuple(sorted(unsupported.items(), key=lambda item: (-item[1], item[0])))
 
         return IndexStats(sources=len(sources), documents=documents, skipped=skipped, unsupported=ranked)
@@ -335,10 +316,6 @@ class LocalKnowledge:
             return {}
 
         return {row["source"]: row["n"] for row in rows}
-
-    # ------------------------------------------------------------------
-    # Search
-    # ------------------------------------------------------------------
 
     def search(self, query: str, category: str | None = None, limit: int = 5) -> list[dict[str, Any]]:
         """Full-text search, where ``category`` selects one source. ``[]`` when nothing is indexed."""
@@ -364,7 +341,7 @@ class LocalKnowledge:
             with self._connect() as connection:
                 rows = connection.execute(sql, params).fetchall()
         except Error:
-            # A corrupt or half-written index must not break a turn.
+            # An unreadable index counts as empty.
             return []
 
         return [
@@ -379,10 +356,6 @@ class LocalKnowledge:
             for row in rows
         ]
 
-    # ------------------------------------------------------------------
-    # Read
-    # ------------------------------------------------------------------
-
     def read(self, source: str, path: str) -> str:
         candidate = resolve_document(self._source_root(source), path, allowed_extensions=LOCAL_DOCUMENT_EXTENSIONS)
 
@@ -392,5 +365,5 @@ class LocalKnowledge:
         if candidate.suffix.lower() not in LOCAL_MARKUP_EXTENSIONS:
             return read_document(candidate, f"{source}:{path}")
 
-        # Served as the text the index matched, not as markup.
+        # Markup is served as the text the index holds.
         return read_document(candidate, f"{source}:{path}", decoder=lambda raw: text_of(decode(raw))[1])

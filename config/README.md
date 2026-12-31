@@ -45,7 +45,7 @@ This trips people up, so it is worth stating plainly. There are three tiers.
 
 **Frozen for the life of the process.** `model.endpoint`, `model.name` and `history.state_dir` are validated once at load and then fixed. `/config set` refuses them with a message saying so, and `/reset` will not move them either. The endpoint is on that list because it is the one value that could point the agent off your machine, and a value like that should not be changeable by anything that happens during a session.
 
-`agent.workspace_enabled` sits in the file-only tier on purpose, and `/config save` additionally refuses to write it. See [`workspace/`](../workspace/) for the reasoning.
+`agent.workspace_enabled` sits in the file-only tier on purpose, and `/config save` never saves it as on. If you turned it off, a save keeps it off. See [`workspace/`](../workspace/) for the reasoning.
 
 ### A stale config file is a hard failure
 
@@ -63,7 +63,7 @@ That is the intended behaviour. A config file that silently ignores half of what
 | `model.chars_per_token` | 1.0 to 10.0 |
 | `agent.max_tool_rounds` | 0 to 50 |
 | `agent.search_limit` | 1 to 8 |
-| `agent.read_chars` | 1000 to 16000 |
+| `agent.read_chars` | 1000 to 40000 |
 | `ui.diff_preview_lines` | 5 to 10000 |
 | `hardware_monitoring.interval` | 0.5 to 30.0 seconds |
 | `hardware_monitoring.*_warn`, `*_hot` | 20.0 to 150.0 for temperatures, 1 to 100 for percentages |
@@ -95,7 +95,7 @@ No setting can grant the agent a capability. The most a value does is take one a
 | --- | --- |
 | `name` | A label only. llama-server serves whatever it was started with |
 | `display_name` | What the UI calls it |
-| `max_output_tokens` | Ceiling on one answer. Reasoning and whole-file writes both count against it |
+| `max_output_tokens` | Ceiling on one answer, which also stays within a quarter of the window. Reasoning and whole-file writes both count against it |
 | `temperature`, `top_p` | Sampling. 0.2 is a reasonable default for technical work |
 | `request_timeout` | 600 seconds, because a long answer on CPU is slow, not broken |
 | `connect_timeout` | 5 seconds. The server is on loopback, so it answers or it is not there |
@@ -109,13 +109,13 @@ No setting can grant the agent a capability. The most a value does is take one a
 | Setting | Does |
 | --- | --- |
 | `max_tool_rounds` | Tool rounds per turn before the model has to answer without tools, 0 to 50 |
-| `tool_result_max_chars` | Ceiling on one tool result |
+| `tool_result_max_chars` | Ceiling on one tool result, project files included, in characters |
 | `search_limit` | Results per knowledge search |
-| `read_chars` | How much of a file comes into context at once |
+| `read_chars` | How much of a knowledge document comes into context at once |
 | `context_warn_ratio` | Past this share of the window, old tool results get trimmed from what the model sees |
 | `workspace_enabled` | Whether the agent can write at all |
 
-The three size ceilings are tuned for a 32768-token window. If you raise `CTX_SIZE`, raise these with it, and the other way round. Each result is additionally capped by the room actually left in the conversation, so these are an upper bound rather than a promise.
+You do not have to tune the size ceilings to your window, because the agent does it. One result takes at most an eighth of the window, a search less than half of that, and never more than the room actually left in the conversation. The ceilings only start to matter from about 85000 tokens up. Lower them if you want results smaller than that.
 
 **`[ui]`**
 
@@ -203,12 +203,24 @@ Shell syntax, `KEY=value`, no spaces around the `=`, because the server scripts 
 | `ACTIVE_PROFILE` | Which one `ai-start` uses when given no argument |
 | `SERVER_HOST` | Loopback only. Any other host is refused at startup |
 | `SERVER_PORT` | Where the agent looks for the server |
-| `CTX_SIZE` | The context window |
-| `THREADS` | CPU threads for inference |
+| `CTX_SIZE` | The context window, or `auto` to fit it to the machine |
+| `CTX_MIN` | The window `auto` starts from, 32768 |
+| `CTX_MAX` | The largest window `auto` will pick, 131072 |
+| `THREADS` | CPU threads for inference, or `auto` for one per physical core |
 | `LOAD_MODE` | How the model is loaded |
 | `MODEL_FILE` | The active model. Relative to the project unless absolute. Rewritten by `manhattan-setup` |
 
-`CTX_SIZE` lives here and only here. The agent asks the server for its window and believes the answer, so `model.context_tokens` in `agent.toml` only applies while the server has not reported one. Bear in mind what the window costs you. GLM-4.7-Flash uses MLA, so its KV cache runs about 53 KB per token, which is roughly 1.7 GB at 32768.
+`CTX_SIZE` lives here and only here. The agent asks the server for its window and believes the answer, so `model.context_tokens` in `agent.toml` only applies while the server has not reported one.
+
+With `auto`, the window is worked out every time the server starts, so it follows a new graphics card or a different model without you touching anything:
+
+| Your machine | Window |
+| --- | --- |
+| The model fits on a dedicated card | The largest one that fits beside it, up to `CTX_MAX` |
+| A dedicated card, but the model spills into RAM | `CTX_MIN`, because a bigger window would push more of the model off the card |
+| Integrated graphics, an Intel card or no GPU | `CTX_MIN`, halved down to 8192 at the lowest while the model and the window do not fit in free RAM |
+
+`ai-logs` shows the number it picked. Set one yourself and it is used as it is. The usual reasons are an Intel card with room to spare, or plenty of RAM and the patience to use it. Bear in mind what a window costs. GLM-4.7-Flash uses MLA, so its KV cache runs about 53 KB per token, which is roughly 1.7 GB at 32768. A long conversation is also slower to read, on any hardware.
 
 `LOAD_MODE` is a real trade and worth understanding:
 
@@ -229,7 +241,6 @@ Two tables, two different syntaxes, because two different libraries do the drawi
 ```toml
 [ui.theme]
 "manhattan.label" = "bold color(39)"
-"manhattan.user" = "color(75)"
 "manhattan.notice" = "italic color(245)"
 ```
 
@@ -245,7 +256,6 @@ Both are read at startup, and anything you leave out keeps its default, so you c
 | Entry | Paints |
 | --- | --- |
 | `manhattan.label` | Section labels and headings |
-| `manhattan.user` | Your own messages |
 | `manhattan.tool` | Tool calls |
 | `manhattan.detail` | Secondary detail under a line |
 | `manhattan.status` | Status lines |

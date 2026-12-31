@@ -11,8 +11,9 @@ debug = false
 # Only a label: llama-server serves the model it was started with.
 name = "local"
 display_name = "GLM-4.7-Flash-Q4_K"
-# Reasoning and whole-file writes both count against this limit.
-max_output_tokens = 8192
+# A ceiling: the agent also stays within a quarter of the window. Reasoning and
+# whole-file writes both count against it.
+max_output_tokens = 32768
 temperature = 0.2
 top_p = 0.95
 request_timeout = 600.0
@@ -28,11 +29,11 @@ tool_call_marker = "<tool_call>"
 # Tool rounds per turn before the model must answer without tools (0 to 50).
 # A round may hold several calls when the model supports parallel calls.
 max_tool_rounds = 25
-# Ceilings for a 32768-token window; each result is also capped by the room
-# left in the conversation. Scale them with CTX_SIZE in profiles.conf.
-tool_result_max_chars = 16000
+# Ceilings, in characters. Each result also stays within an eighth of the window
+# and the room left in it, so these only matter from about 85000 tokens up.
+tool_result_max_chars = 40000
 search_limit = 8
-read_chars = 12000
+read_chars = 40000
 # Past this share of the window, earlier turns' tool results are trimmed from
 # what the model sees, oldest first; /history keeps the full text.
 context_warn_ratio = 0.85

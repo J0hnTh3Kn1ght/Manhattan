@@ -10,7 +10,7 @@ from pathguard import STATE_DIR
 # ----------------------------------------------------------------------
 # Grimoire endpoint
 #
-# Loopback only. The URL is derived from host and port so they cannot drift.
+# Loopback only.
 # ----------------------------------------------------------------------
 
 ALLOWED_HOST = "127.0.0.1"
@@ -23,8 +23,7 @@ GRIMOIRE_BASE_URL = f"http://{ALLOWED_HOST}:{ALLOWED_PORT}"
 # ----------------------------------------------------------------------
 # Grimoire data layout
 #
-# Resolved like grimoire_app.config, so the local fast path reads the tree the server serves.
-# A mismatch only loses the fast path, and reads fall back to HTTP.
+# Resolved like grimoire_app.config. A document missing here is read over HTTP.
 # ----------------------------------------------------------------------
 
 
@@ -48,14 +47,12 @@ GRIMOIRE_SOURCES_DIR = _grimoire_data() / "sources"
 # HTML
 #
 # Shared by both parsers: markup.py reduces a saved page, gateway.py reduces Grimoire's own HTML.
-# They disagree on nothing a reader would notice, so one list is maintained instead of two that drift.
 # ----------------------------------------------------------------------
 
 # Code, styling or inert markup, never prose.
-# Not "head": nothing in it reaches handle_data uncovered, and real pages leave it unclosed, which swallowed everything after it.
 HTML_DISCARDED_ELEMENTS: frozenset[str] = frozenset({"script", "style", "noscript", "template", "svg"})
 
-# End a line of prose, or "<li>one</li><li>two</li>" indexes as "onetwo".
+# Elements that end a line of prose.
 HTML_BLOCK_ELEMENTS: frozenset[str] = frozenset(
     {
         "address", "article", "aside", "blockquote", "br", "dd", "div", "dl", "dt", "figcaption",
@@ -69,10 +66,7 @@ HTML_BLOCK_ELEMENTS: frozenset[str] = frozenset(
 # ----------------------------------------------------------------------
 # Document policy
 #
-# Mirrors grimoire_app.config.DOC_EXT. Local reads bypass Grimoire's own check, and every source is a git clone.
-# Without this allowlist knowledge_read could serve .git/config, .env or keys.
-#
-# Keep in step with Grimoire when upgrading it.
+# Mirrors grimoire_app.config.DOC_EXT. Keeps knowledge_read to documents, away from .git, .env and keys.
 # ----------------------------------------------------------------------
 
 # Text formats the gateway decodes and returns itself.
@@ -87,10 +81,9 @@ DOCUMENT_EXTENSIONS: frozenset[str] = LOCAL_TEXT_EXTENSIONS | RENDERED_EXTENSION
 # ----------------------------------------------------------------------
 # Local knowledge
 #
-# The operator's own documents in knowledge/, one source per subdirectory, indexed by Manhattan and never registered with Grimoire.
+# The operator's own documents in knowledge/, one source per subdirectory, indexed by Manhattan.
 # ----------------------------------------------------------------------
 
-# Source files a local folder may hold
 LOCAL_CODE_EXTENSIONS: frozenset[str] = frozenset(
     {
         ".asm", ".bash", ".bat", ".c", ".cc", ".cmd", ".cpp", ".cs", ".go", ".h", ".hpp", ".java",
@@ -100,10 +93,10 @@ LOCAL_CODE_EXTENSIONS: frozenset[str] = frozenset(
     }
 )
 
-# Saved pages, the commonest corpus that is not a git clone. Reduced to text on the way in and out, by gateway.markup.
+# Saved pages, reduced to text by gateway.markup.
 LOCAL_MARKUP_EXTENSIONS: frozenset[str] = frozenset({".html", ".htm", ".xhtml"})
 
-# What a local source indexes and serves. PDFs and notebooks are absent: only Grimoire renders them, and it never sees a local source.
+# What a local source indexes and serves. Only Grimoire renders PDFs and notebooks.
 LOCAL_DOCUMENT_EXTENSIONS: frozenset[str] = LOCAL_TEXT_EXTENSIONS | LOCAL_CODE_EXTENSIONS | LOCAL_MARKUP_EXTENSIONS
 
 KNOWLEDGE_DIR = Path(__file__).resolve().parent.parent
@@ -124,15 +117,14 @@ SKIPPED_SUBDIRS: frozenset[str] = frozenset({".git", ".github", "__pycache__", "
 DEFAULT_LIMIT = 5
 MAX_LIMIT = 8
 
-# Tool reads, also declared in the knowledge_read schema and bounding agent.read_chars. read() itself stays lossless.
+# Tool reads. Also the bounds of the knowledge_read schema and of agent.read_chars.
 MIN_TOOL_READ_CHARS = 1_000
 DEFAULT_TOOL_READ_CHARS = 12_000
-MAX_TOOL_READ_CHARS = 16_000
+MAX_TOOL_READ_CHARS = 40_000
 
 MAX_SNIPPET_CHARS = 600
 
-# Longer than this and the page put its first paragraph in <title>.
-# Here, not in markup.py, because both title paths use it: <title> and a Markdown heading.
+# Applies to a page's <title> and to a Markdown heading.
 MAX_TITLE_CHARS = 200
 
 HTTP_TIMEOUT = 5
@@ -143,7 +135,7 @@ MAX_LOCAL_DOCUMENT_BYTES = 2_000_000
 
 def _bounded_count(value: int, name: str, ceiling: int) -> int:
     """A positive integer, clamped to ``ceiling``. Raises ValueError naming the argument."""
-    # bool subclasses int: limit=True must not mean one result.
+    # bool is a subclass of int.
     if isinstance(value, bool) or not isinstance(value, int):
         raise ValueError(f"{name} must be an integer.")
 
@@ -155,13 +147,13 @@ def _bounded_count(value: int, name: str, ceiling: int) -> int:
 
 
 def bounded_limit(limit: int) -> int:
-    """A result count both providers accept. The schema's own maximum is advisory."""
+    """A result count both providers accept."""
     return _bounded_count(limit, "limit", MAX_LIMIT)
 
 
 
 def bounded_max_chars(max_chars: int | None) -> int:
-    """A tool read size. ``None`` asks for the default rather than the ceiling."""
+    """A tool read size. ``None`` means the default."""
     if max_chars is None:
         return DEFAULT_TOOL_READ_CHARS
 

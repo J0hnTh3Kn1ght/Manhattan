@@ -15,22 +15,21 @@ from rich.text import Text
 from workspace.approval import WriteDecision, WriteRequest
 
 from ..config import UIConfig
+from .render import ConsoleRenderer
 
 
 
 
 
 class ConsoleApproval:
-    def __init__(self, console: Console, ui: UIConfig, renderer=None) -> None:
+    def __init__(self, console: Console, ui: UIConfig, renderer: ConsoleRenderer) -> None:
         self.console = console
         self.ui = ui
-        # Its live region is dropped so the prompt is not drawn under a spinner.
+        # Its live region is cleared before the prompt.
         self.renderer = renderer
 
     def review(self, request: WriteRequest) -> WriteDecision:
-        if self.renderer is not None:
-            self.renderer.abort()
-
+        self.renderer.abort()
         self._show(request)
 
         try:
@@ -50,8 +49,6 @@ class ConsoleApproval:
 
         return WriteDecision.deny("The operator declined this write.")
 
-    # presentation
-
     def _show(self, request: WriteRequest, full: bool = False) -> None:
         self.console.print()
         self.console.print(Text.assemble(("Write ", "manhattan.label"), (f"{request.project}/{request.path}", "manhattan.key")))
@@ -65,8 +62,10 @@ class ConsoleApproval:
             return
 
         body = lines if full else lines[: self.ui.diff_preview_lines]
+        # Control and invisible characters are spelled out.
+        text = "".join(char if char.isprintable() or char in "\n\t" else ascii(char)[1:-1] for char in "\n".join(body))
 
-        self.console.print(Syntax("\n".join(body), "diff", theme="ansi_dark", background_color="default", word_wrap=True))
+        self.console.print(Syntax(text, "diff", theme="ansi_dark", background_color="default", word_wrap=True))
 
         hidden = len(lines) - len(body)
 
@@ -78,8 +77,7 @@ class ConsoleApproval:
     def _ask(self, allow_full: bool = True) -> str:
         """Read a decision. Enter, unreadable stdin and Ctrl+C all mean no.
 
-        The turn's SIGINT handler cancels instead of raising, which would leave this
-        read blocked. Default handling is restored while waiting.
+        Default SIGINT handling is restored while waiting, so Ctrl+C ends the read.
         """
         try:
             previous = signal(SIGINT, default_int_handler)

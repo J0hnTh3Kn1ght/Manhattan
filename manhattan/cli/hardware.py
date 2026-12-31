@@ -36,6 +36,8 @@ class Usage:
 
 
 
+
+
 @dataclass(frozen=True)
 class GpuReading:
     card: str
@@ -57,6 +59,8 @@ class GpuReading:
                 return label
 
         return max(self.temperatures, key=self.temperatures.__getitem__, default=None)
+
+
 
 
 
@@ -98,9 +102,9 @@ def _read_int(path: Path) -> int | None:
 
 
 
-def read_memory(root: Path) -> Usage | None:
+def read_memory() -> Usage | None:
     """RAM in use as the kernel counts it: total minus what is available."""
-    text = _read(root / "proc" / "meminfo")
+    text = _read(Path("/proc/meminfo"))
 
     if text is None:
         return None
@@ -142,9 +146,9 @@ def _hwmon_temperatures(hwmon: Path, kind: str = "input") -> dict[str, float]:
 
 
 
-def read_cpu_temperature(root: Path) -> tuple[float | None, float | None]:
-    """The package temperature and its critical limit. k10temp publishes no limit."""
-    for hwmon in sorted((root / "sys" / "class" / "hwmon").glob("hwmon*")):
+def read_cpu_temperature() -> tuple[float | None, float | None]:
+    """The package temperature and its critical limit, when the sensor publishes one."""
+    for hwmon in sorted(Path("/sys/class/hwmon").glob("hwmon*")):
         if _read(hwmon / "name") not in ("k10temp", "zenpower", "coretemp", "k8temp", "cpu_thermal"):
             continue
 
@@ -184,7 +188,7 @@ def _read_drm_gpu(card: Path) -> GpuReading | None:
         temperatures.update(_hwmon_temperatures(hwmon))
         limits.update(_hwmon_temperatures(hwmon, "crit"))
 
-        # Microwatts. Older kernels have only power1_average, newer only power1_input.
+        # In microwatts. A driver publishes one of the two.
         microwatts = _read_int(hwmon / "power1_average")
 
         if microwatts is None:
@@ -205,11 +209,11 @@ def _read_drm_gpu(card: Path) -> GpuReading | None:
 
 
 
-def read_gpu(root: Path) -> GpuReading | None:
+def read_gpu() -> GpuReading | None:
     readings: list[GpuReading] = []
 
-    for card in sorted((root / "sys" / "class" / "drm").glob("card*")):
-        # card0-DP-1 and friends are connectors, not devices.
+    for card in sorted(Path("/sys/class/drm").glob("card*")):
+        # Connectors, such as card0-DP-1.
         if "-" in card.name:
             continue
 
@@ -217,18 +221,18 @@ def read_gpu(root: Path) -> GpuReading | None:
 
         if reading is not None:
             readings.append(reading)
-        # NVIDIA's driver publishes nothing, and the integrated GPU beside it would be shown as the one running the model.
+        # NVIDIA's driver publishes nothing, so no other card is shown in its place.
         elif _read(card / "device" / "vendor") == "0x10de":
             return None
 
-    # A discrete card beside an integrated one: the model lives on the bigger one.
+    # With two cards, the one with more VRAM.
     return max(readings, key=lambda reading: reading.vram.total if reading.vram else 0, default=None)
 
 
 
-def read_snapshot(root: Path = Path("/")) -> Snapshot:
-    cpu_temperature, cpu_limit = read_cpu_temperature(root)
-    return Snapshot(ram=read_memory(root), cpu_temperature=cpu_temperature, cpu_limit=cpu_limit, gpu=read_gpu(root))
+def read_snapshot() -> Snapshot:
+    cpu_temperature, cpu_limit = read_cpu_temperature()
+    return Snapshot(ram=read_memory(), cpu_temperature=cpu_temperature, cpu_limit=cpu_limit, gpu=read_gpu())
 
 
 
@@ -240,6 +244,8 @@ def read_snapshot(root: Path = Path("/")) -> Snapshot:
 
 
 
+
+
 class HardwareMonitor:
     """Samples in a daemon thread, so reading never happens on the prompt's render path.
 
@@ -247,9 +253,8 @@ class HardwareMonitor:
     asked for a while, so a disabled monitor costs nothing.
     """
 
-    def __init__(self, interval: Callable[[], float], reader: Callable[[], Snapshot] = read_snapshot) -> None:
+    def __init__(self, interval: Callable[[], float]) -> None:
         self._interval = interval
-        self._reader = reader
         self._latest: Snapshot | None = None
         self._sampled_at = float("-inf")
         self._requested = 0.0
@@ -262,7 +267,7 @@ class HardwareMonitor:
         self._requested = now
 
         with self._lock:
-            # The first request, or the first after the thread went idle: read in the caller, so an old reading is never shown as the current one.
+            # An old reading is refreshed here, before it is shown.
             if now - self._sampled_at > 2 * self.interval():
                 self._refresh()
 
@@ -278,20 +283,20 @@ class HardwareMonitor:
     def interval(self) -> float:
         try:
             return max(float(self._interval()), 0.5)
-        except Exception:  # noqa: BLE001
+        except Exception:
             return 2.0
 
     def _refresh(self) -> None:
         try:
-            self._latest = self._reader()
-        except Exception:  # noqa: BLE001
+            self._latest = read_snapshot()
+        except Exception:
             self._latest = Snapshot()
 
         self._sampled_at = monotonic()
 
     def _run(self) -> None:
         while not self._stop.wait(interval := self.interval()):
-            # Nobody asked for a while: the bars are off or the session is idle.
+            # Nobody asked for a while.
             if monotonic() - self._requested > max(10.0, 3 * interval):
                 continue
 
@@ -304,7 +309,7 @@ class HardwareMonitor:
 # ----------------------------------------------------------------------
 # Formatting
 #
-# Segments are (level, text) pairs; each front-end maps the level to its own style. Levels: "label", "bar", "value", "warn", "hot".
+# Segments are (level, text) pairs. Each front-end maps the levels "label", "bar", "value", "warn" and "hot" to its own style.
 # ----------------------------------------------------------------------
 
 Segment = tuple[str, str]

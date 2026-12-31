@@ -1,11 +1,7 @@
 """HTML reduced to the text a reader and an index can use.
 
-Indexed raw, a page makes "div" match the whole folder. Read raw, it spends
-the context window on attributes. Indexing and reading both come through here,
-so a search matches the text a read returns.
-
-Not gateway.DocumentHTMLParser: that one scopes to Grimoire's
-``<article class="doc">``, which a saved page does not have.
+Indexing and reading both come through here, so a search matches the text a
+read returns. Grimoire's own pages go through gateway.DocumentHTMLParser.
 """
 
 from __future__ import annotations
@@ -23,7 +19,6 @@ class _TextExtractor(HTMLParser):
     """Collects the title and the visible text, dropping everything else."""
 
     def __init__(self) -> None:
-        # convert_charrefs resolves &amp; and &#8217; before handle_data.
         super().__init__(convert_charrefs=True)
 
         self._title: list[str] = []
@@ -32,7 +27,7 @@ class _TextExtractor(HTMLParser):
         self._titling = False
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        # Anything open above the body was head furniture, or never closed.
+        # Nothing opened in the head reaches the body.
         if tag == "body":
             self._discarding = 0
 
@@ -40,7 +35,7 @@ class _TextExtractor(HTMLParser):
             self._discarding += 1
             return
 
-        # The page's own title only: an icon carries <svg><title>, and some pages repeat the element.
+        # The page's own title only. An icon carries <svg><title>.
         if tag == "title" and not self._discarding and not self._title:
             self._titling = True
             return
@@ -54,7 +49,7 @@ class _TextExtractor(HTMLParser):
 
     def handle_endtag(self, tag: str) -> None:
         if tag in HTML_DISCARDED_ELEMENTS:
-            # Never below zero: a stray </script> must not open the gate.
+            # A stray closing tag does not count.
             self._discarding = max(0, self._discarding - 1)
             return
 
@@ -97,27 +92,21 @@ def _collapse(text: str) -> str:
 
 
 def decode(data: bytes) -> str:
-    """Decode a saved page, honouring the charset it declares.
-
-    Latin-1 last: no byte sequence is invalid in it, so a page may come out
-    with wrong accents but is never lost.
-    """
+    """Decode a saved page, honouring the charset it declares. Latin-1 is last because it accepts any byte."""
     candidates: list[str] = []
 
-    # <meta charset="..."> and the Content-Type form, only in the first bytes: a page declares its encoding in <head>.
-    # Anchored to the tag, since [^>]* cannot cross one. A charset in a comment or a URL must not decide the page:
-    # latin-1 rejects no byte, so a wrong guess is silent mojibake.
+    # <meta charset="..."> or its Content-Type form, declared in the first bytes of a page.
     declared = search(rb"""<meta[^>]*?charset\s*=\s*["']?\s*([A-Za-z0-9_.:-]+)""", data[:2048], IGNORECASE)
 
     if declared is not None:
         candidates.append(declared.group(1).decode("ascii", "ignore"))
 
-    # cp1252 is what the web usually means by "latin-1", and the only one of the two that can still reject a byte.
+    # cp1252 is what the web usually means by "latin-1".
     candidates += ["utf-8-sig", "cp1252"]
 
     for codec in candidates:
         try:
-            # A declared charset wins above, and only utf-8-sig drops the BOM.
+            # Only utf-8-sig drops the BOM itself.
             return data.decode(codec).lstrip("\ufeff")
         except (LookupError, UnicodeDecodeError):
             continue
@@ -127,11 +116,7 @@ def decode(data: bytes) -> str:
 
 
 def text_of(markup: str) -> tuple[str, str]:
-    """A page's ``<title>`` and its visible text. Either may be empty.
-
-    Malformed markup is not an error: whatever text HTMLParser recovered is
-    still worth indexing.
-    """
+    """A page's ``<title>`` and its visible text. Either may be empty."""
     extractor = _TextExtractor()
     extractor.feed(markup)
     extractor.close()

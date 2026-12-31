@@ -92,7 +92,7 @@ Most of this comes from one stubborn idea. A tool that reads your private code a
 | --- | --- |
 | System | Linux with systemd. Debian and Ubuntu, Fedora and RHEL, or the Arch family |
 | Python | 3.11 or newer |
-| Memory | RAM plus VRAM larger than the model. The default model is 17 GB |
+| Memory | RAM plus VRAM larger than the model. The default model is 17 GB, and setup picks an 8 GB one when you have less than 20 GB in total |
 | Disk | About 20 GB for the default model and the build, plus 6 GB if you want the full Grimoire corpus |
 | GPU | Optional. Any Vulkan-capable GPU speeds up inference, and the CPU build works without one |
 

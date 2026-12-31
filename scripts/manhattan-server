@@ -9,21 +9,12 @@ ROOT="$(CDPATH='' cd -- "$(dirname -- "$SELF")/.." && pwd)"
 
 CONFIG="$ROOT/config/profiles.conf"
 LLAMA_SERVER="$ROOT/llama.cpp/build/bin/llama-server"
+LLAMA_FIT="$ROOT/llama.cpp/build/bin/llama-fit-params"
 
 
 
 require_file() {
     if [ ! -f "$1" ]; then
-        mh_fail "$2"
-        mh_note "$1"
-        exit 1
-    fi
-}
-
-
-
-require_executable() {
-    if [ ! -x "$1" ]; then
         mh_fail "$2"
         mh_note "$1"
         exit 1
@@ -58,8 +49,10 @@ esac
 
 SERVER_HOST="${SERVER_HOST:-127.0.0.1}"
 SERVER_PORT="${SERVER_PORT:-8080}"
-CTX_SIZE="${CTX_SIZE:-8192}"
-THREADS="${THREADS:-12}"
+CTX_SIZE="${CTX_SIZE:-auto}"
+CTX_MIN="${CTX_MIN:-32768}"
+CTX_MAX="${CTX_MAX:-131072}"
+THREADS="${THREADS:-auto}"
 LOAD_MODE="${LOAD_MODE:-auto}"
 
 # Relative to the project unless absolute. Written by manhattan-setup.
@@ -81,13 +74,85 @@ case "$SERVER_HOST" in
         ;;
 esac
 
-require_executable "$LLAMA_SERVER" "llama-server binary not found."
+if [ ! -x "$LLAMA_SERVER" ]; then
+    mh_fail "llama-server binary not found."
+    mh_note "$LLAMA_SERVER"
+    exit 1
+fi
+
 require_file "$MODEL" "Model file not found."
+
+
+
+# Does a graphics card with its own memory run the model?
+# For an integrated one llama.cpp counts the system RAM as free.
+dedicated_gpu() {
+    case "$("$LLAMA_SERVER" --list-devices 2>/dev/null)" in
+        *NVIDIA*) return 0 ;;
+        *AMD*) ;;
+        *) return 1 ;;
+    esac
+
+    for _dev in /sys/class/drm/card*/device; do
+        [ "$(cat "$_dev/mem_info_vram_total" 2>/dev/null || echo 0)" -lt 6000000000 ] || return 0
+    done
+
+    return 1
+}
+
+
+
+# The window that fits this machine: the largest one beside the model on a dedicated card, never under CTX_MIN.
+# Without one, CTX_MIN halved until the model and the window fit in the free RAM, with the same margin.
+fitted_context() {
+    if dedicated_gpu; then
+        _size="$("$LLAMA_FIT" --model "$MODEL" --offline --parallel 1 --fit-ctx "$CTX_MIN" --fit-target "$FIT_TARGET" 2>/dev/null |
+            sed -n 's/^-c \([1-9][0-9]*\) .*/\1/p')"
+        _size="${_size:-$CTX_MIN}"
+        [ "$_size" -le "$CTX_MAX" ] || _size="$CTX_MAX"
+        printf '%s' "$_size"
+        return
+    fi
+
+    # In MiB. Every part of a split model counts.
+    case "$MODEL" in
+        *-00001-of-?????.gguf) _files="${MODEL%-00001-of-*}-?????-of-${MODEL##*-of-}" ;;
+        *) _files="$MODEL" ;;
+    esac
+
+    _weights="$(find -H "$(dirname "$MODEL")" -path "$_files" -exec stat -L -c %s {} + 2>/dev/null | awk '{ sum += $1 } END { printf "%d", sum / 1048576 }')"
+    _free="$(awk '/^MemAvailable:/ { printf "%d", $2 / 1024 }' /proc/meminfo 2>/dev/null)"
+
+    # One line per device: name, model, context and compute buffers.
+    "$LLAMA_FIT" --model "$MODEL" --offline --parallel 1 --ctx-size "$CTX_MIN" --fit-print on 2>/dev/null |
+        awk -v size="$CTX_MIN" -v weights="${_weights:-0}" -v free="${_free:+$((_free - FIT_TARGET))}" '
+            NF == 4 { context += $3; compute += $4 }
+            END {
+                full = size
+                while (free != "" && context && size > 8192 && weights + compute + context * size / full > free) size = int(size / 2)
+                print size
+            }'
+}
+
+
+
+if [ "$CTX_SIZE" = auto ]; then
+    CTX_SIZE="$(fitted_context)"
+    CONTEXT_NOTE=" (auto)"
+fi
+
+# Left out, llama.cpp uses one thread per physical core.
+if [ "$THREADS" = auto ]; then
+    set --
+else
+    set -- --threads "$THREADS" --threads-batch "$THREADS"
+fi
 
 mh_title "Manhattan" "Local model server"
 mh_field "profile" "$PROFILE"
 mh_field "fit target" "${FIT_TARGET} MiB"
-mh_field "context" "${CTX_SIZE} tokens"
+mh_field "context" "${CTX_SIZE} tokens${CONTEXT_NOTE:-}"
+mh_field "threads" "$THREADS"
 mh_field "load mode" "$LOAD_MODE"
 mh_field "model" "$(basename "$MODEL")"
 mh_field "endpoint" "http://${SERVER_HOST}:${SERVER_PORT}"
@@ -101,9 +166,8 @@ exec "$LLAMA_SERVER" \
     --load-mode "$LOAD_MODE" \
     --fit on \
     --fit-target "$FIT_TARGET" \
-    --threads "$THREADS" \
-    --threads-batch "$THREADS" \
     --parallel 1 \
     --no-ui \
     --offline \
-    --jinja
+    --jinja \
+    "$@"

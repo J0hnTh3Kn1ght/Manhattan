@@ -76,19 +76,17 @@ if [ "$SOURCE" = "both" ] || [ "$SOURCE" = "local" ]; then
     mh_blank
     mh_step "Indexing your documents..."
 
-    # Named here when this run adds or drops a folder.
-    # A running session lists the folders it saw at startup, so only a change to that set leaves the agent out of step;
-    # a folder gaining documents does not.
+    # Names the folders this run adds or drops, which an open session does not see.
     CHANGED_FOLDERS="$(mktemp)"
 
-    # -P keeps the working directory off sys.path; see grimoire-start.
+    # -P keeps the working directory off sys.path.
     if MANHATTAN_CHANGED_FOLDERS="$CHANGED_FOLDERS" PYTHONPATH="$ROOT" "$PYTHON" -P -c 'from os import environ
 from pathlib import Path
 
 from knowledge.gateway.local import LocalKnowledge
 
 local = LocalKnowledge()
-# Read before the rebuild drops the table, so the two can be compared.
+# Read before the rebuild, so the two can be compared.
 before = set(local.index_summary())
 stats = local.reindex()
 
@@ -102,7 +100,7 @@ summary = local.index_summary()
 for name, count in sorted(summary.items()):
     print(f"    {name}: {count}")
 
-# A document count alone reads as success even when most of a folder was passed over, so say what was left out and what type it was.
+# What was left out, and of what type.
 if stats.unsupported:
     named = 6
     shown = ", ".join(f"{suffix} ({count})" for suffix, count in stats.unsupported[:named])
@@ -198,7 +196,7 @@ if [ "$SOURCE" = "both" ] || [ "$SOURCE" = "grimoire" ]; then
             mh_ok "Grimoire index updated."
 
             if command -v curl >/dev/null 2>&1 &&
-                curl -fsS -m 2 "http://127.0.0.1:8000/" >/dev/null 2>&1; then
+                curl --noproxy '*' -fsS -m 2 "http://127.0.0.1:8000/" >/dev/null 2>&1; then
                 mh_note "Grimoire is running; restart it if new docs do not appear:"
                 mh_note "grimoire-stop && grimoire-start"
             fi

@@ -1,3 +1,5 @@
+"""The Grimoire provider: search and reads over its loopback HTTP server, with direct reads of its files on disk."""
+
 from __future__ import annotations
 
 from json import JSONDecodeError, loads
@@ -9,11 +11,9 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
-from urllib.request import Request, urlopen
+from urllib.request import ProxyHandler, Request, build_opener
 
 from .config import (
-    ALLOWED_HOST,
-    ALLOWED_PORT,
     DEFAULT_LIMIT,
     DEFAULT_TOOL_READ_CHARS,
     DOCUMENT_EXTENSIONS,
@@ -39,10 +39,9 @@ from .errors import GrimoireUnavailable, InvalidDocument, InvalidResponse
 class DocumentHTMLParser(HTMLParser):
     """Extract readable text from Grimoire's /doc HTML.
 
-    Used for PDFs, notebooks and anything not on disk. Reads only inside
-    ``<article class="doc">``, skips ``.origin``, scripts and styles, and keeps
-    preformatted text verbatim. Nesting is tracked with a tag stack because
-    real READMEs have void and unbalanced tags a depth counter cannot survive.
+    Reads only inside ``<article class="doc">``, skips ``.origin``, scripts and
+    styles, and keeps preformatted text verbatim. A tag stack tracks nesting, so
+    void and unbalanced tags are tolerated.
     """
 
     # Never closed, so never stacked.
@@ -60,7 +59,7 @@ class DocumentHTMLParser(HTMLParser):
 
         self._pre_depth = 0
 
-        # (is_preformatted, text); preformatted text skips whitespace normalization.
+        # (is_preformatted, text)
         self._segments: list[tuple[bool, str]] = []
 
     @staticmethod
@@ -130,7 +129,7 @@ class DocumentHTMLParser(HTMLParser):
             return
 
         if tag not in self._stack:
-            # A stray closing tag is ignored instead of truncating the document.
+            # A stray closing tag is ignored.
             return
 
         while self._stack:
@@ -163,7 +162,7 @@ class DocumentHTMLParser(HTMLParser):
             self._segments.append((True, data))
             return
 
-        # Collapse whitespace, but keep a whitespace-only node: it is the space between two inline elements.
+        # A whitespace-only node is the space between two inline elements.
         normalized = sub(r"[ \t\r\n]+", " ", data)
         self._segments.append((False, normalized if normalized.strip() else " "))
 
@@ -182,19 +181,8 @@ class DocumentHTMLParser(HTMLParser):
 class KnowledgeGateway:
     """Read-only gateway to the loopback Grimoire: GET only, validated paths, no symlinks."""
 
-    def __init__(self, base_url: str = GRIMOIRE_BASE_URL) -> None:
-        self.base_url = base_url.rstrip("/")
-        self._validate_base_url()
-
-    # ------------------------------------------------------------------
-    # Validation
-    # ------------------------------------------------------------------
-
-    def _validate_base_url(self) -> None:
-        expected = f"http://{ALLOWED_HOST}:{ALLOWED_PORT}"
-
-        if self.base_url != expected:
-            raise ValueError(f"Grimoire base URL must be exactly {expected}.")
+    def __init__(self) -> None:
+        self.base_url = GRIMOIRE_BASE_URL
 
     @staticmethod
     def _validate_text(value: str, name: str, *, max_length: int) -> str:
@@ -233,17 +221,14 @@ class KnowledgeGateway:
     def _validate_document_path(path: str) -> str:
         return str(validate_relative_path(path))
 
-    # ------------------------------------------------------------------
-    # HTTP
-    # ------------------------------------------------------------------
-
     def _request(self, endpoint: str, *, params: dict[str, str]) -> str:
         url = f"{self.base_url}{endpoint}?{urlencode(params)}"
         request = Request(url, method="GET", headers={"Accept": "application/json, text/html;q=0.9, */*;q=0.8"})
         max_bytes = 2_000_000
 
         try:
-            with urlopen(request, timeout=HTTP_TIMEOUT) as response:
+            # Loopback requests never go through a proxy.
+            with build_opener(ProxyHandler({})).open(request, timeout=HTTP_TIMEOUT) as response:
                 data = response.read(max_bytes + 1)
 
         except HTTPError as exc:
@@ -256,7 +241,7 @@ class KnowledgeGateway:
             raise GrimoireUnavailable("Connection to Grimoire timed out.") from exc
 
         except (OSError, HTTPException) as exc:
-            # Failures after the request was sent are not wrapped in URLError.
+            # A connection lost after the request was sent.
             raise GrimoireUnavailable(f"Connection to Grimoire failed: {exc}") from exc
 
         if len(data) > max_bytes:
@@ -266,10 +251,6 @@ class KnowledgeGateway:
             return data.decode("utf-8")
         except UnicodeDecodeError as exc:
             raise InvalidResponse("Grimoire response is not valid UTF-8.") from exc
-
-    # ------------------------------------------------------------------
-    # Local source access
-    # ------------------------------------------------------------------
 
     def _source_root(self, source: str) -> Path:
         source = self._validate_source(source)
@@ -284,44 +265,29 @@ class KnowledgeGateway:
 
         return source_root
 
-    def _local_document_path(self, source: str, path: str) -> Path:
-        """Resolve a document inside a Grimoire source with the shared allowlist and no symlinks."""
-        return resolve_document(self._source_root(source), path, allowed_extensions=DOCUMENT_EXTENSIONS)
-
-    @staticmethod
-    def _require_document_type(path: str) -> str:
-        """Enforce the document allowlist on the local fast path and return the suffix."""
+    def _read_local(self, source: str, path: str) -> str | None:
+        """Read the on-disk document, or ``None`` to defer to Grimoire (PDFs, notebooks)."""
         suffix = PurePosixPath(path.replace("\\", "/")).suffix.lower()
 
         if suffix not in DOCUMENT_EXTENSIONS:
             raise InvalidDocument(f"Not a readable document type. Knowledge documents are limited to: {', '.join(sorted(DOCUMENT_EXTENSIONS))}.")
 
-        return suffix
-
-    def _read_local(self, source: str, path: str) -> str | None:
-        """Read the on-disk document, or ``None`` to defer to Grimoire (PDFs, notebooks)."""
-        suffix = self._require_document_type(path)
-
         if suffix in RENDERED_EXTENSIONS:
             return None
 
-        candidate = self._local_document_path(source, path)
+        candidate = resolve_document(self._source_root(source), path, allowed_extensions=DOCUMENT_EXTENSIONS)
 
         if not candidate.is_file():
             return None
 
         return read_document(candidate, f"{source}:{path}")
 
-    # ------------------------------------------------------------------
-    # Search result normalization
-    # ------------------------------------------------------------------
-
     @staticmethod
     def _clean_snippet(snippet: Any) -> str | None:
         if not isinstance(snippet, str):
             return None
 
-        # Strip <mark> before unescaping: the other order turns a document's own "&lt;script&gt;" into a tag and deletes the payload.
+        # Only Grimoire's own highlight is a tag here. The document's tags are still entities.
         snippet = sub(r"</?mark\b[^>]*>", "", snippet, flags=IGNORECASE)
 
         snippet = unescape(snippet)
@@ -354,10 +320,6 @@ class KnowledgeGateway:
             "path": path,
             "snippet": cls._clean_snippet(item.get("snippet")),
         }
-
-    # ------------------------------------------------------------------
-    # Search
-    # ------------------------------------------------------------------
 
     def search(self, query: str, category: str | None = None, limit: int = DEFAULT_LIMIT) -> list[dict[str, Any]]:
         query = self._validate_query(query)
@@ -394,10 +356,6 @@ class KnowledgeGateway:
 
         return results
 
-    # ------------------------------------------------------------------
-    # Document reading
-    # ------------------------------------------------------------------
-
     def read(self, source: str, path: str) -> str:
         """Read a document from the local source when possible, else through Grimoire."""
         source = self._validate_source(source)
@@ -419,10 +377,6 @@ class KnowledgeGateway:
             raise InvalidResponse(f"Grimoire returned an empty document: {source}:{path}")
 
         return content
-
-    # ------------------------------------------------------------------
-    # Tool-facing document reading
-    # ------------------------------------------------------------------
 
     def read_for_tool(self, source: str, path: str, max_chars: int = DEFAULT_TOOL_READ_CHARS) -> dict[str, Any]:
         """Bounded read for a tool call, echoing the validated source and path."""

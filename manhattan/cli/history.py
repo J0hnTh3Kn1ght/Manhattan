@@ -32,7 +32,7 @@ def _ensure_private_file(path: Path) -> None:
     _ensure_private_dir(path.parent)
 
     if not path.exists():
-        # Created with the right mode before prompt_toolkit writes a line.
+        # Owner-only from creation.
         descriptor = os_open(path, O_CREAT | O_WRONLY, 0o600)
         close(descriptor)
 
@@ -51,7 +51,7 @@ def create_input_history(config: HistoryConfig) -> History:
         _ensure_private_file(config.input_history_file)
         return FileHistory(str(config.input_history_file))
     except OSError:
-        # A read-only or missing state directory must not stop the CLI.
+        # Without a writable state directory, history stays in memory.
         return InMemoryHistory()
 
 
@@ -108,7 +108,6 @@ class SessionStore:
 
         target = self.path
 
-        # Owner-only from creation, so the transcript is never world-readable.
         _ensure_private_file(target)
         target.write_text(dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 

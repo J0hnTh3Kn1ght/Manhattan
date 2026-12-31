@@ -17,7 +17,9 @@ from .hardware import detail_rows
 from .history import SessionStore
 
 if TYPE_CHECKING:
+    from ..agent.loop import Agent
     from .app import ManhattanApp
+    from .render import ConsoleRenderer
 
 
 
@@ -34,11 +36,11 @@ class CommandContext:
         return self.app.config
 
     @property
-    def ui(self):  # -> ConsoleRenderer
+    def ui(self) -> ConsoleRenderer:
         return self.app.ui
 
     @property
-    def agent(self):  # -> Agent
+    def agent(self) -> Agent:
         return self.app.agent
 
 
@@ -83,7 +85,7 @@ class CommandRegistry:
     _commands: list[Command] = field(default_factory=list)
     _by_name: dict[str, Command] = field(default_factory=dict)
 
-    def register(self, command: Command) -> Command:
+    def register(self, command: Command) -> None:
         for name in command.names:
             if name in self._by_name:
                 raise ValueError(f"Duplicate command name: {name}")
@@ -91,13 +93,9 @@ class CommandRegistry:
             self._by_name[name] = command
 
         self._commands.append(command)
-        return command
 
     def __iter__(self) -> Iterator[Command]:
         return iter(self._commands)
-
-    def __len__(self) -> int:
-        return len(self._commands)
 
     def resolve(self, name: str) -> Command:
         command = self._by_name.get(name)
@@ -107,12 +105,10 @@ class CommandRegistry:
 
         raise UnknownCommand(name, get_close_matches(name, self._by_name, n=3, cutoff=0.6))
 
-    # parsing
-
     @staticmethod
     def is_command(line: str) -> bool:
         stripped = line.strip()
-        # A lone "/" is a typo; "//" escapes a literal slash.
+        # "//" escapes a literal slash.
         return stripped.startswith("/") and not stripped.startswith("//")
 
     def parse(self, line: str) -> tuple[Command, list[str], str]:
@@ -129,8 +125,6 @@ class CommandRegistry:
             argv = rest.split()
 
         return command, argv, rest
-
-    # completion
 
     def complete(self, line: str) -> list[tuple[str, str]]:
         """``(text, description)`` pairs: command names for the first word, then the command's own."""
@@ -220,7 +214,7 @@ def _handle_help(context: CommandContext) -> None:
 
 
 def _handle_cmd(context: CommandContext) -> None:
-    # context.raw keeps the quoting and whitespace the shell re-reads; the shlex-split argv has lost both.
+    # The raw line keeps its quoting and whitespace for the shell.
     context.app.run_os_cmd(context.raw)
 
 
@@ -257,7 +251,6 @@ def _handle_reset(context: CommandContext) -> None:
     ui = context.ui
 
     try:
-        # The file the process started with, not rediscovered defaults.
         fresh = load_config(context.app.config_path)
     except ConfigError as exc:
         ui.error("Configuration could not be reloaded.", str(exc))
@@ -267,14 +260,14 @@ def _handle_reset(context: CommandContext) -> None:
     if fresh is not None:
         _reload_config(context.config, fresh)
 
-        # The file does not know about --debug or --no-color.
+        # --debug and --no-color are not in the file.
         for key, value in context.app.cli_overrides.items():
             try:
                 apply_setting(context.config, key, value)
             except ConfigError:
                 pass
 
-        # agent.workspace_enabled decides which tools exist at all.
+        # agent.workspace_enabled decides which tools exist.
         context.app.rebuild_tools()
         context.app.reload_styles()
         context.app.on_config_changed()
@@ -290,7 +283,7 @@ def _handle_reset(context: CommandContext) -> None:
 
 
 
-def _message_preview(message: Message, width: int = 68) -> str:
+def _message_preview(message: Message) -> str:
     if message.tool_calls:
         names = ", ".join(call.name for call in message.tool_calls)
         return f"[tool call: {names}]"
@@ -300,14 +293,14 @@ def _message_preview(message: Message, width: int = 68) -> str:
     if not text:
         return "[empty]"
 
-    if len(text) <= width:
+    if len(text) <= 68:
         return text
 
-    return text[: width - 1] + "…"
+    return text[:67] + "…"
 
 
 
-def _session_preview(path: Path, width: int = 60) -> str:
+def _session_preview(path: Path) -> str:
     """Message count and the first user line of a saved session, for the /history load list."""
     try:
         messages = SessionStore.read_messages(path)
@@ -315,16 +308,14 @@ def _session_preview(path: Path, width: int = 60) -> str:
         return "[unreadable]"
 
     first = next((m.get("content") for m in messages if isinstance(m, dict) and m.get("role") == "user" and m.get("content")), "")
-    snippet = " ".join((first or "").split())[:width]
+    snippet = " ".join((first or "").split())[:60]
 
     return f"{len(messages)} messages · {snippet}" if snippet else f"{len(messages)} messages"
 
 
 
 def _sessions_named(saved: list[Path], target: str) -> list[Path]:
-    """Saved sessions ``target`` refers to, as a list position or as a timestamp. 
-    
-    The timestamp may be partial, but must be at least four digits to avoid matching a list position."""
+    """Saved sessions ``target`` refers to, as a list position or a timestamp of at least four digits."""
     if target.isdigit() and 1 <= int(target) <= len(saved):
         return [saved[int(target) - 1]]
 
@@ -442,13 +433,17 @@ def _handle_history(context: CommandContext) -> None:
 
 def _handle_retry(context: CommandContext) -> None:
     conversation = context.agent.conversation
-    content = conversation.last_user_content()
+    last = conversation.last_user_content()
+    # A failed turn is rolled back, so its prompt is not in the conversation.
+    content = context.app.unfinished or last
 
     if content is None:
         context.ui.dim("Nothing to retry yet.")
         return
 
-    conversation.drop_last_exchange()
+    if content == last:
+        conversation.drop_last_exchange()
+
     context.app.run_turn(content)
 
 
@@ -545,7 +540,7 @@ def _handle_knowledge(context: CommandContext) -> None:
 
     try:
         gateway = context.app.tools.knowledge_gateway
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         ui.error("The Knowledge Gateway is unavailable.", str(exc))
         return
 
@@ -561,7 +556,7 @@ def _handle_knowledge(context: CommandContext) -> None:
         except (GatewayError, ValueError) as exc:
             ui.error(f"Search failed: {exc}")
             return
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             ui.error(f"Search failed unexpectedly: {exc}", type(exc).__name__)
             return
 
@@ -595,7 +590,7 @@ def _handle_knowledge(context: CommandContext) -> None:
         except (GatewayError, ValueError) as exc:
             ui.error(f"Unable to read the document: {exc}")
             return
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             ui.error(f"Unable to read the document: {exc}", type(exc).__name__)
             return
 
@@ -651,8 +646,7 @@ def _handle_config(context: CommandContext) -> None:
     if action == "save":
         target = USER_CONFIG_FILE
 
-        # The files plus this session's /config set changes, against the files beneath the user file.
-        # Flags and MANHATTAN_* last one session and stay out.
+        # The files plus this session's /config set changes. Flags and MANHATTAN_* variables stay out.
         try:
             saved = load_files(config.source_files)
 
@@ -761,7 +755,7 @@ def _first_argument(*choices: str) -> Callable[[list[str]], Sequence[str]]:
 
 
 
-def report_unknown(ui, exc: UnknownCommand) -> None:
+def report_unknown(ui: ConsoleRenderer, exc: UnknownCommand) -> None:
     ui.error(f"Unknown command: /{exc.name}")
 
     if exc.suggestions:

@@ -1,8 +1,7 @@
 """Cooperative cancellation for a single agent turn.
 
 A flag checked at every safe point. Closers registered by the transport
-break a blocked socket read, so cancellation lands at once rather than at
-the next token.
+break a blocked socket read, so cancellation lands at once.
 """
 
 from __future__ import annotations
@@ -24,10 +23,6 @@ class Cancellation:
         self._event = Event()
         self._lock = RLock()
         self._closers: list[Callable[[], None]] = []
-
-    @property
-    def cancelled(self) -> bool:
-        return self._event.is_set()
 
     def cancel(self) -> None:
         """Request cancellation and run the registered closers. Signal-handler safe."""
@@ -59,8 +54,7 @@ class Cancellation:
     def attach(self, closer: Callable[[], None]) -> Iterator[None]:
         """Register ``closer`` for the duration of the context.
 
-        If cancellation already happened it runs immediately, so a late
-        registration cannot leave a socket open.
+        It runs immediately when cancellation already happened.
         """
         with self._lock:
             fire = self._event.is_set()
@@ -71,7 +65,7 @@ class Cancellation:
         if fire:
             try:
                 closer()
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
 
             raise TurnCancelled()

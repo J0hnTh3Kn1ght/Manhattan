@@ -15,20 +15,10 @@ STATE_DIR = Path(environ.get("MANHATTAN_STATE_DIR", "").strip() or Path.home() /
 
 
 
-
-
-class UnsafePath(ValueError):
-    """Raised when a path cannot be resolved safely inside its root."""
-
-
-
-
-
 def validate_segment_name(value: str, *, label: str = "name", strip: bool = True, allow_leading_dot: bool = True) -> str:
     """Validate a single directory name: a knowledge source or a project.
 
-    ``strip`` tolerates padding. The workspace disables it so a listed project
-    name is always one that can be opened.
+    ``strip`` tolerates padding. Without it the name must match a directory exactly.
     """
     if not isinstance(value, str):
         raise ValueError(f"{label} must be a string.")
@@ -42,7 +32,7 @@ def validate_segment_name(value: str, *, label: str = "name", strip: bool = True
     if len(value) > 128:
         raise ValueError(f"{label} exceeds the maximum length of 128 characters.")
 
-    # "." resolves to the containing root and would read across every source.
+    # "." resolves to the containing root.
     if value in {".", ".."}:
         raise ValueError(f"Invalid {label}.")
 
@@ -64,7 +54,7 @@ def validate_relative_path(path: str) -> PurePosixPath:
     if len(path) > 2048:
         raise ValueError("path exceeds the maximum length of 2048 characters.")
 
-    # Shown in the write-approval prompt, where control, format and separator characters could forge a line or disguise the name.
+    # Shown in the write-approval prompt, where an invisible character could disguise the name.
     if not path.isprintable():
         raise ValueError("path contains a control or invisible character.")
 
@@ -88,7 +78,7 @@ def validate_relative_path(path: str) -> PurePosixPath:
 
 
 
-def resolve_within(root: Path, path: str, *, allowed_extensions: frozenset[str] | None = None, must_exist: bool = True, error: type[Exception] = UnsafePath) -> Path:
+def resolve_within(root: Path, path: str, *, allowed_extensions: frozenset[str] | None = None, must_exist: bool = True, error: type[Exception]) -> Path:
     """Resolve ``path`` inside ``root`` without following any symlink, or raise ``error``.
 
     ``must_exist=False`` is the write case: the file may be new, but every
@@ -103,7 +93,7 @@ def resolve_within(root: Path, path: str, *, allowed_extensions: frozenset[str] 
         if relative.suffix.lower() not in allowed_extensions:
             raise error(f"Not an allowed file type. Allowed: {', '.join(sorted(allowed_extensions))}.")
 
-    # Every component is checked, so a link anywhere is caught. With links and ".." refused, the walked path is already the real one.
+    # Every component is checked, so a link anywhere in the path is caught.
     probe = root.resolve()
 
     try:

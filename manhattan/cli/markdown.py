@@ -10,6 +10,9 @@ from __future__ import annotations
 from re import match
 from dataclasses import dataclass, field
 
+# Control characters, replaced in everything the terminal shows.
+CONTROL: dict[int, str] = {code: "\ufffd" for code in (*range(32), *range(127, 160)) if code not in (9, 10, 13)}
+
 
 
 def _fence(line: str) -> str | None:
@@ -24,19 +27,17 @@ def _fence(line: str) -> str | None:
 @dataclass
 class MarkdownStream:
     buffer: str = ""
-    # Scan state, so each feed only looks at lines it has not seen yet.
+    # Scan state, so each feed looks only at new lines.
     _scanned: int = field(default=0, init=False)
     _fence: str | None = field(default=None, init=False)
     _saw_content: bool = field(default=False, init=False)
-
-    # feeding
 
     def feed(self, text: str) -> list[str]:
         """Add ``text`` and return any blocks that became complete."""
         if not text:
             return []
 
-        self.buffer += text
+        self.buffer += text.translate(CONTROL)
         return self._drain()
 
     def flush(self) -> list[str]:
@@ -60,8 +61,6 @@ class MarkdownStream:
         self._fence = None
         self._saw_content = False
 
-    # inspection
-
     def tail(self, max_lines: int = 0) -> str:
         """The uncommitted text, limited to the last ``max_lines`` for display."""
         pending = self.buffer.strip("\n")
@@ -78,8 +77,6 @@ class MarkdownStream:
             return pending
 
         return "\n".join(lines[-max_lines:])
-
-    # splitting
 
     def _drain(self) -> list[str]:
         blocks: list[str] = []

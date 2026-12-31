@@ -38,9 +38,9 @@ Seven tools, fixed in code, listed in [`security.py`](security.py).
 | --- | --- |
 | `knowledge_search` | Search Grimoire and your notes |
 | `knowledge_read` | Read one document it found |
-| `workspace_list` | List files in a project |
+| `workspace_list` | List files in a project, or in one of its folders |
 | `workspace_search` | Search file contents in a project |
-| `workspace_read` | Read a file |
+| `workspace_read` | Read a file, or a range of its lines |
 | `workspace_write` | Write a whole file, after you approve the diff |
 | `workspace_edit` | Replace exact strings in a file, after you approve the diff |
 
@@ -52,11 +52,15 @@ For how writing works, see [`workspace/`](../workspace/). For what search does t
 
 ## Context, and what happens when it fills
 
-The context window comes from the server, not from the agent's config. `CTX_SIZE` in [`config/profiles.conf`](../config/) is the one place to set it.
+The context window comes from the server, not from the agent's config. By default the launcher picks it from your hardware. `CTX_SIZE` in [`config/profiles.conf`](../config/) is the one place to set it yourself. One tool result can take up to an eighth of the window, so a bigger window also means longer reads and searches.
 
 Until the server reports real usage, tokens are estimated from `model.chars_per_token`. That number depends on the tokenizer, so check it when you switch model families.
 
 Past 85% of the window (`agent.context_warn_ratio`), the agent starts hiding tool results from earlier turns from the model, oldest first. Your messages and the model's answers always stay, and `/history` keeps the full text. A search result from eight turns ago is usually dead weight. The conversation is not.
+
+After that the server has to read the whole conversation again, which can take minutes when the model does not fit in VRAM. The status line shows how much it has read and for how long.
+
+If a single turn fills the window by itself, the agent stops calling tools and answers with what it has.
 
 `/context` shows where you are. `/clear` is the blunt instrument, and it is fine to use it often.
 
@@ -110,13 +114,13 @@ A trailing backslash continues the line, and an open code fence keeps the prompt
 
 What holds it up:
 
-- **The endpoint check.** Anything but plain `http` to `127.0.0.1`, `::1` or `localhost` is refused before the first request. A wrong endpoint is a startup failure and not a leak.
+- **The endpoint check.** Anything but plain `http` to `127.0.0.1`, `::1` or `localhost` is refused before the first request. A wrong endpoint is a startup failure and not a leak. Requests also ignore any proxy set in your environment, so the conversation does not leave the machine that way either.
 
 - **The tool allowlist.** Every name is checked before dispatch. Names like `bash`, `exec` and `git` are explicitly forbidden, so registering one by accident fails at import.
 
 - **One path resolver.** Every path the agent asks for goes through [`pathguard.py`](../pathguard.py), which refuses traversal and symlinks. The name that was checked is the file that opens.
 
-- **No setting goes past this list.** The most one can do is turn the workspace tools on or off, and only by editing the file. `/config set` cannot touch `agent.workspace_enabled` and `/config save` will not write it.
+- **No setting goes past this list.** The most one can do is turn the workspace tools on or off, and only by editing the file. `/config set` cannot touch `agent.workspace_enabled` and `/config save` never saves it as on.
 
 - **Nothing the agent can reach runs anything.** The only code here that starts a process is `/cmd`, and only you can type that. There is no sandbox to escape from, because there is nothing to escape into.
 

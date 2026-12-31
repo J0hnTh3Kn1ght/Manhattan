@@ -17,13 +17,15 @@ from prompt_toolkit.completion import Completer, Completion
 from prompt_toolkit.document import Document
 from prompt_toolkit.formatted_text import FormattedText
 from prompt_toolkit.history import History
-from prompt_toolkit.key_binding import KeyBindings
+from prompt_toolkit.key_binding import KeyBindings, KeyPressEvent
 from prompt_toolkit.keys import Keys
 from prompt_toolkit.styles import Style
 
 from ..config import Config, ConfigError
 from .commands import CommandRegistry
 from .hardware import HardwareMonitor, status_segments
+
+
 
 def build_prompt_style(overrides: dict[str, str]) -> Style:
     defaults = {
@@ -117,7 +119,7 @@ class InputResult:
 
 
 class InputSession:
-    def __init__(self, config: Config, registry: CommandRegistry, history: History, style: Style, *, context_hint: Callable[[], str] | None = None, hardware: HardwareMonitor | None = None) -> None:
+    def __init__(self, config: Config, registry: CommandRegistry, history: History, style: Style, *, context_hint: Callable[[], str], hardware: HardwareMonitor) -> None:
         self.config = config
         self.context_hint = context_hint
         self.hardware = hardware
@@ -137,13 +139,11 @@ class InputSession:
             mouse_support=False,
         )
 
-    # key bindings
-
     def _key_bindings(self) -> KeyBindings:
         bindings = KeyBindings()
 
         @bindings.add("enter")
-        def _(event) -> None:
+        def _(event: KeyPressEvent) -> None:
             buffer = event.current_buffer
 
             if buffer.complete_state and buffer.complete_state.current_completion:
@@ -158,11 +158,11 @@ class InputSession:
 
         @bindings.add("escape", "enter")
         @bindings.add(Keys.ControlJ)
-        def _(event) -> None:
+        def _(event: KeyPressEvent) -> None:
             event.current_buffer.insert_text("\n")
 
         @bindings.add(Keys.ControlD)
-        def _(event) -> None:
+        def _(event: KeyPressEvent) -> None:
             buffer = event.current_buffer
 
             if buffer.text:
@@ -173,8 +173,6 @@ class InputSession:
 
         return bindings
 
-    # prompt rendering
-
     @staticmethod
     def _continuation(width: int, line_number: int, wrap_count: int) -> FormattedText:
         if wrap_count:
@@ -183,7 +181,7 @@ class InputSession:
         return FormattedText([("class:continuation", "… ".rjust(width))])
 
     def _rprompt(self) -> FormattedText:
-        if not self.config.ui.context_meter or self.context_hint is None:
+        if not self.config.ui.context_meter:
             return FormattedText([])
 
         try:
@@ -197,9 +195,6 @@ class InputSession:
         return FormattedText([("class:rprompt", f" {hint} ")])
 
     def _toolbar(self) -> FormattedText:
-        if self.hardware is None:
-            return FormattedText([])
-
         try:
             columns = get_app().output.get_size().columns
             segments = status_segments(self.hardware.snapshot(), columns - 1, self.config.hardware_monitoring)
@@ -210,15 +205,13 @@ class InputSession:
 
     def _apply_toolbar(self) -> float:
         """Show or hide the toolbar for this prompt. Returns the refresh interval, 0 for none."""
-        if not self.config.hardware_monitoring.enabled or self.hardware is None:
-            # prompt() treats None as "unchanged", so the attribute is set directly.
+        if not self.config.hardware_monitoring.enabled:
+            # prompt() ignores None, so the attribute is set directly.
             self.session.bottom_toolbar = None
             return 0
 
         self.session.bottom_toolbar = self._toolbar
         return self.hardware.interval()
-
-    # reading
 
     def read(self) -> InputResult:
         """Read one prompt. Ctrl+C and Ctrl+D come back as flags, never as exceptions."""

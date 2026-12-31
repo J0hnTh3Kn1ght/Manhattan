@@ -19,21 +19,20 @@ from rich.table import Table
 from rich.text import Text
 from rich.theme import Theme
 
-from ..agent.events import AgentError, AgentEvent, AgentNotice, AssistantFinished, AssistantStarted, AssistantThinking, AssistantToken, AssistantWriting, ToolFailed, ToolFinished, ToolStarted, TurnCancelled, TurnFinished, TurnStarted
+from ..agent.events import AgentError, AgentEvent, AgentNotice, AssistantFinished, AssistantReading, AssistantStarted, AssistantThinking, AssistantToken, AssistantWriting, ToolFailed, ToolFinished, ToolStarted, TurnCancelled, TurnFinished, TurnStarted
 from ..config import Config, ConfigError, HardwareConfig
 from .hardware import HardwareMonitor, status_segments
-from .markdown import MarkdownStream
+from .markdown import CONTROL, MarkdownStream
 
 MANHATTAN_THEME = Theme(
     {
         "manhattan.label": "bold color(39)",
-        "manhattan.user": "bold",
         "manhattan.tool": "color(75)",
         "manhattan.ok": "green",
         "manhattan.fail": "red",
         "manhattan.detail": "dim",
         "manhattan.notice": "yellow",
-        # The write-approval keys, kept apart from the tool-result styles.
+        # The write-approval keys.
         "manhattan.approve": "bold green",
         "manhattan.decline": "bold red",
         "manhattan.inspect": "bold yellow",
@@ -52,6 +51,8 @@ MANHATTAN_THEME = Theme(
         "markdown.link": "underline",
     }
 )
+
+
 
 def build_theme(overrides: dict[str, str]) -> Theme:
     styles = dict(MANHATTAN_THEME.styles)
@@ -107,6 +108,8 @@ class WorkingIndicator:
 
 
 
+
+
 @dataclass
 class HardwareLine:
     """Re-read on every refresh of the live region. The monitor caches between samples."""
@@ -126,9 +129,9 @@ class HardwareLine:
 
 
 class ConsoleRenderer:
-    def __init__(self, config: Config, console: Console | None = None, hardware: HardwareMonitor | None = None) -> None:
+    def __init__(self, config: Config, console: Console, hardware: HardwareMonitor) -> None:
         self.config = config
-        self.console = console or Console(theme=build_theme(config.ui.theme), no_color=not config.ui.color, highlight=False, soft_wrap=False)
+        self.console = console
         self.hardware = hardware
 
         self._live: Live | None = None
@@ -138,8 +141,6 @@ class ConsoleRenderer:
         self._label_shown = False
         self._streaming = False
         self._last_block: str | None = None
-
-    # generic output
 
     @property
     def interactive(self) -> bool:
@@ -174,7 +175,7 @@ class ConsoleRenderer:
         table.add_column(overflow="fold")
 
         for key, value in rows:
-            table.add_row(key, value)
+            table.add_row(key, value.translate(CONTROL))
 
         self.blank()
         self._print(Text(title, style="manhattan.label"))
@@ -191,27 +192,25 @@ class ConsoleRenderer:
         self.console.print()
         self._last_block = "banner"
 
-    # event handling
-
     def handle(self, event: AgentEvent) -> None:
         handler = getattr(self, f"_on_{type(event).__name__}", None)
 
         if handler is not None:
             handler(event)
 
-    # TurnStarted -------------------------------------------------------
-
     def _on_TurnStarted(self, event: TurnStarted) -> None:
-        self._stream.reset()
-        self._label_shown = False
-        self._streaming = False
-        self._start_live("Working")
+        self._start_live()
 
     def _on_AssistantStarted(self, event: AssistantStarted) -> None:
         self._label_shown = False
         self._streaming = False
         self._stream.reset()
         self._set_status("Thinking" if event.round_index == 0 else "Composing answer")
+
+    def _on_AssistantReading(self, event: AssistantReading) -> None:
+        # Shown only while it moves.
+        percent = f" {event.percent}%" if 0 < event.percent < 100 else ""
+        self._set_status(f"Re-reading the conversation{percent}", since=self._status_started)
 
     def _on_AssistantThinking(self, event: AssistantThinking) -> None:
         if not self._streaming:
@@ -242,15 +241,13 @@ class ConsoleRenderer:
             return
 
         if not self._label_shown:
-            # Non-streaming fallback: the whole message arrived at once.
+            # The whole message arrived at once.
             self._show_label()
             self._commit(self._stream.feed(event.text))
 
         self._commit(self._stream.flush())
         self._streaming = False
         self._set_status("Working")
-
-    # Tools -------------------------------------------------------------
 
     def _on_ToolStarted(self, event: ToolStarted) -> None:
         self._blank_live()
@@ -289,14 +286,15 @@ class ConsoleRenderer:
 
         self._set_status("Recovering")
 
-    # Turn outcome ------------------------------------------------------
-
     def _on_AgentNotice(self, event: AgentNotice) -> None:
         self._blank_live()
         self.blank()
         self.notice(event.message)
+        # The turn goes on, so its indicator comes back.
+        self._set_status(self._status)
 
     def _on_AgentError(self, event: AgentError) -> None:
+        self._commit(self._stream.flush())
         self._finish_live()
         self.blank()
         self.error(event.message, event.detail)
@@ -331,10 +329,8 @@ class ConsoleRenderer:
 
         self.dim("  " + " · ".join(parts))
 
-    # live region
-
-    def _start_live(self, status: str) -> None:
-        self._status = status
+    def _start_live(self) -> None:
+        self._status = "Working"
         self._status_started = monotonic()
 
         if not self.interactive or self._live is not None:
@@ -343,22 +339,22 @@ class ConsoleRenderer:
         self._live = Live(self._body(self._indicator()), console=self.console, refresh_per_second=10, transient=True, auto_refresh=True)
         self._live.start()
 
-    def _set_status(self, status: str) -> None:
+    def _set_status(self, status: str, since: float | None = None) -> None:
         if status != self._status:
             self._status = status
-            self._status_started = monotonic()
+            self._status_started = monotonic() if since is None else since
 
         if self._live is not None and not self._streaming:
             self._live.update(self._body(self._indicator()))
 
     def _body(self, renderable: RenderableType) -> RenderableType:
-        if self.hardware is None or not self.config.hardware_monitoring.enabled:
+        if not self.config.hardware_monitoring.enabled:
             return renderable
 
         return Group(renderable, HardwareLine(self.hardware, self.config.hardware_monitoring))
 
     def _indicator(self) -> WorkingIndicator:
-        return WorkingIndicator(label=self._status, started=self._status_started, animate=self.config.ui.spinner and self.interactive)
+        return WorkingIndicator(label=self._status.translate(CONTROL), started=self._status_started, animate=self.config.ui.spinner and self.interactive)
 
     def _commit(self, blocks: Sequence[str]) -> None:
         """Print finished blocks, emptying the live region first so the tail is not shown twice."""
@@ -393,8 +389,6 @@ class ConsoleRenderer:
         self._finish_live()
         self._stream.reset()
 
-    # internals
-
     def _details(self, details: Sequence[str]) -> None:
         """One line per detail: long paths are elided, never wrapped."""
         for detail in details:
@@ -412,10 +406,13 @@ class ConsoleRenderer:
 
         try:
             return ManhattanMarkdown(text, code_theme="ansi_dark", hyperlinks=False)
-        except Exception:  # noqa: BLE001
+        except Exception:
             return Text(text)
 
     def _print(self, renderable: Any) -> None:
+        if isinstance(renderable, Text):
+            renderable.plain = renderable.plain.translate(CONTROL)
+
         # Through the Live console, so output stays above the live region.
         target = self._live.console if self._live is not None else self.console
         target.print(renderable)

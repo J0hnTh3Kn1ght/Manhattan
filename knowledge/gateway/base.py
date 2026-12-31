@@ -31,10 +31,7 @@ def _key_of(item: dict[str, Any]) -> tuple[str, str]:
 def _by_agreement(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """One entry per document, ordered by how many of a stage's queries found it.
 
-    The stable sort leaves documents that agree equally in the backend's own
-    ranking. Collapsing repeats here keeps the interleave fair: left in three
-    times, a document takes three of its source's slots and then loses two of
-    them to the caller's dedup.
+    Ties keep the backend's own ranking.
     """
     agreement = Counter(_key_of(item) for item in items)
     unique: dict[tuple[str, str], dict[str, Any]] = {}
@@ -47,11 +44,7 @@ def _by_agreement(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _interleave(local: list[dict[str, Any]], grimoire: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
-    """Alternate between the sources, local taking the first slot, dropping repeats.
-
-    Asking Grimoire only for what local left over left thousands of documents
-    unread whenever the operator's own notes filled the page.
-    """
+    """Alternate between the sources, local taking the first slot, dropping repeats."""
     found: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
 
@@ -78,32 +71,22 @@ def _interleave(local: list[dict[str, Any]], grimoire: list[dict[str, Any]], lim
 
 
 class KnowledgeBase:
-    def __init__(self, grimoire: KnowledgeGateway | None = None, local: LocalKnowledge | None = None) -> None:
-        self.grimoire = grimoire if grimoire is not None else KnowledgeGateway()
-        self.local = local if local is not None else LocalKnowledge()
-
-    # ------------------------------------------------------------------
-    # Routing
-    # ------------------------------------------------------------------
+    def __init__(self) -> None:
+        self.grimoire = KnowledgeGateway()
+        self.local = LocalKnowledge()
 
     def _is_local(self, source: str) -> bool:
-        """Local folders win a name clash, so a Grimoire source never shadows your notes."""
+        """Local folders win a name clash with a Grimoire source."""
         return self.local.has_source(source)
-
-    # ------------------------------------------------------------------
-    # Search
-    # ------------------------------------------------------------------
 
     def search(self, query: str, category: str | None = None, limit: int = DEFAULT_LIMIT) -> list[dict[str, Any]]:
         """Search every source, local first, widening the query only when nothing matched.
 
-        One provider failing never hides the other, and neither crowds the
-        other out: both are asked for the whole limit, then interleaved.
+        Both are asked for the whole limit, and one failing never hides the other.
         """
-        # The same ceiling as the Grimoire path; the schema's maximum is advisory.
         limit = bounded_limit(limit)
 
-        # Invalid input must surface; a provider being down is tolerated below.
+        # Invalid input raises. A provider being down does not.
         query = KnowledgeGateway._validate_query(query)
         category = KnowledgeGateway._validate_category(category)
 
@@ -116,7 +99,7 @@ class KnowledgeBase:
             for attempt in stage:
                 local_hits.extend(self.local.search(attempt, category=category, limit=limit))
 
-                # Failed once, failed for this call: retrying each stage would only pay the timeout again.
+                # One failure skips Grimoire for the rest of the call.
                 if grimoire_error is not None:
                     continue
 
@@ -142,19 +125,6 @@ class KnowledgeBase:
 
         return {"query": KnowledgeGateway._validate_query(query), "category": KnowledgeGateway._validate_category(category), "results": results}
 
-    # ------------------------------------------------------------------
-    # Read
-    # ------------------------------------------------------------------
-
-    def read(self, source: str, path: str) -> str:
-        if not isinstance(source, str):
-            raise ValueError("source must be a string.")
-
-        if self._is_local(source):
-            return self.local.read(source, path)
-
-        return self.grimoire.read(source, path)
-
     def read_for_tool(self, source: str, path: str, max_chars: int = DEFAULT_TOOL_READ_CHARS) -> dict[str, Any]:
         if self._is_local(source):
             max_chars = bounded_max_chars(max_chars)
@@ -167,27 +137,21 @@ class KnowledgeBase:
 
         return self.grimoire.read_for_tool(source=source, path=path, max_chars=max_chars)
 
-    # ------------------------------------------------------------------
-    # Status
-    # ------------------------------------------------------------------
-
     def describe(self) -> dict[str, Any]:
         """Status snapshot for /status and the CLI. Never raises."""
-        local_sources = self.local.index_summary()
+        documents = sum(self.local.index_summary().values())
 
         try:
             self.grimoire.search("manhattan", limit=1)
-            grimoire_ok, grimoire_detail = True, "available"
-        except Exception as exc:  # noqa: BLE001
-            grimoire_ok, grimoire_detail = False, str(exc)
+            grimoire = {"available": True}
+        except Exception as exc:
+            grimoire = {"available": False, "detail": str(exc)}
 
         return {
             "local": {
-                "root": str(self.local.root),
                 "indexed": self.local.indexed,
-                "sources": local_sources,
-                "documents": sum(local_sources.values()),
+                "documents": documents,
                 "available_sources": list(self.local.sources()),
             },
-            "grimoire": {"endpoint": self.grimoire.base_url, "available": grimoire_ok, "detail": grimoire_detail},
+            "grimoire": grimoire,
         }

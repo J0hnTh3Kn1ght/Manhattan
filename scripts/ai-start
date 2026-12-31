@@ -10,7 +10,6 @@ ROOT="$(CDPATH='' cd -- "$(dirname -- "$SELF")/.." && pwd)"
 CONFIG="$ROOT/config/profiles.conf"
 
 # Seconds to wait for the model to become ready.
-# Reading a 17 GB model from a cold page cache takes a little over two minutes, so the ceiling sits above it.
 READY_TIMEOUT="${MANHATTAN_READY_TIMEOUT:-300}"
 
 
@@ -73,7 +72,11 @@ SERVICE="manhattan-ai@${PROFILE}.service"
 
 SERVER_HOST="${SERVER_HOST:-127.0.0.1}"
 SERVER_PORT="${SERVER_PORT:-8080}"
-ENDPOINT="http://${SERVER_HOST}:${SERVER_PORT}"
+
+case "$SERVER_HOST" in
+    *:*) ENDPOINT="http://[${SERVER_HOST}]:${SERVER_PORT}" ;;
+    *) ENDPOINT="http://${SERVER_HOST}:${SERVER_PORT}" ;;
+esac
 
 if ! systemctl --user cat manhattan-ai@.service >/dev/null 2>&1; then
     mh_fail "The manhattan-ai@.service unit is not installed."
@@ -83,7 +86,7 @@ fi
 
 
 
-# The unit stores an absolute ExecStart, so a moved checkout could start a different copy of the project.
+# The unit stores an absolute ExecStart, which may point at another copy of the project.
 check_unit_path() {
     unit_path="$(
         systemctl --user show -p ExecStart --value "$SERVICE" 2>/dev/null |
@@ -118,15 +121,15 @@ has_http_client() {
 
 probe_health() {
     if command -v curl >/dev/null 2>&1; then
-        curl -fsS -m 2 "${ENDPOINT}/health" >/dev/null 2>&1
+        curl --noproxy '*' -fsS -m 2 "${ENDPOINT}/health" >/dev/null 2>&1
     else
-        wget -q -T 2 -O /dev/null "${ENDPOINT}/health" >/dev/null 2>&1
+        wget --no-proxy -q -T 2 -O /dev/null "${ENDPOINT}/health" >/dev/null 2>&1
     fi
 }
 
 
 
-# The service log since this start. One second of slack, so a line written in the same second as the start is not missed.
+# The service log since this start, with one second of slack.
 # $1 bounds it to the last N lines.
 journal_since_start() {
     journalctl --user -u "$SERVICE" --since "@$(( started - 1 ))" --no-pager -o cat ${1:+-n "$1"} 2>/dev/null || true
@@ -134,10 +137,10 @@ journal_since_start() {
 
 
 
-# Markers llama-server prints on the way up, newest stage first. They are SRV_INF messages, which the default verbosity emits.
-# The leading colon keeps ": loading model" off the function name in the log prefix and away from "unloading model".
+# Markers llama-server prints on the way up, newest stage first.
+# The leading colon tells ": loading model" from "unloading model".
 #
-# Reading the weights logs nothing at all, so through that stretch the elapsed counter, not a marker, shows the server is alive.
+# Reading the weights logs nothing, so only the elapsed counter moves.
 phase_of() {
     case "$1" in
         *"listening on"*) printf 'listening' ;;
@@ -154,7 +157,13 @@ phase_label() {
         loading) printf 'loading the model into memory' ;;
         loaded) printf 'model loaded' ;;
         listening) printf 'opening the port' ;;
-        *) printf 'starting the process' ;;
+        *)
+            if [ "${CTX_SIZE:-auto}" = auto ]; then
+                printf 'sizing the context window'
+            else
+                printf 'starting the process'
+            fi
+            ;;
     esac
 }
 
@@ -171,7 +180,7 @@ fi
 
 
 
-# Finish the stage line before anything else writes, so a warning never lands in the middle of it.
+# Finish the stage line before anything else writes.
 close_line() {
     if [ "$LINE_OPEN" = 1 ]; then
         printf '\n'
@@ -181,8 +190,7 @@ close_line() {
 
 
 
-# On a terminal the stage line is rewritten in place, so the seconds visibly tick through the silent stretch.
-# Piped output gets one line per stage instead, which keeps a log or a test readable.
+# On a terminal the stage line is rewritten in place. Piped output gets one line per stage.
 draw_phase() {
     if [ "$TTY_OUT" = 1 ]; then
         printf '\r  %s%s%s %-30s %s%ss%s\033[K' \
@@ -230,6 +238,15 @@ if systemctl --user is-active --quiet "$SERVICE"; then
     exit 0
 fi
 
+# Every profile uses the same port.
+for other in standard safe performance; do
+    if systemctl --user is-active --quiet "manhattan-ai@${other}.service"; then
+        mh_fail "The $other profile is already running."
+        mh_note "Switch to this one with: ai-restart $PROFILE"
+        exit 1
+    fi
+done
+
 mh_step "Starting the model server..."
 
 started="$(date +%s)"
@@ -251,7 +268,7 @@ if command -v journalctl >/dev/null 2>&1; then
 else
     USE_JOURNAL=0
 
-    # Every log line comes from the journal. Without this, --verbose would look like a server that printed nothing.
+    # Every log line comes from the journal.
     if [ "$VERBOSE" = 1 ]; then
         mh_warn "No journalctl here, so --verbose has no log to follow."
         mh_note "Loading progress is still reported, without the server's own lines."
@@ -266,6 +283,17 @@ while [ "$elapsed" -lt "$READY_TIMEOUT" ]; do
     if probe_health; then
         close_line
         mh_ok "Ready in ${elapsed}s."
+
+        # What the server settled on, read from the banner in its log.
+        if [ "$USE_JOURNAL" = 1 ]; then
+            journal_since_start | while read -r _key _value; do
+                case "$_key" in
+                    context | threads) mh_field "$_key" "$_value" ;;
+                    endpoint) break ;;
+                esac
+            done
+        fi
+
         mh_note "Connect with: manhattan-agent"
         exit 0
     fi

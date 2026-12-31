@@ -27,11 +27,7 @@ class TransportError(ManhattanError):
     kind = "transport"
 
 class RequestRejected(ManhattanError):
-    """llama-server is running but refused the request.
-
-    Kept apart from TransportError so the operator is not told to start a
-    backend that is already running.
-    """
+    """llama-server is running but refused the request."""
 
     kind = "rejected"
 
@@ -60,7 +56,5 @@ class ProtocolError(ManhattanError):
 class TurnCancelled(ManhattanError):
     """The current turn was cancelled by the operator."""
 
-    kind = "cancelled"
-
-    def __init__(self, message: str = "Cancelled.") -> None:
-        super().__init__(message)
+    def __init__(self) -> None:
+        super().__init__("Cancelled.")

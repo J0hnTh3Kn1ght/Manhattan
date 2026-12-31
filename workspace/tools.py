@@ -20,7 +20,10 @@ WORKSPACE_TOOLS: list[dict[str, Any]] = [
             ),
             "parameters": {
                 "type": "object",
-                "properties": {"project": {"type": "string", "description": "Project name. Omit to list the available projects."}},
+                "properties": {
+                    "project": {"type": "string", "description": "Project name. Omit to list the available projects."},
+                    "path": {"type": "string", "description": "Folder inside the project. Omit to list the whole project."},
+                },
                 "required": [],
                 "additionalProperties": False,
             },
@@ -34,9 +37,10 @@ WORKSPACE_TOOLS: list[dict[str, Any]] = [
                 "Find which files contain a piece of text, in one project or "
                 "across all of them. Use this to locate a function, a setting "
                 "or a message instead of reading files one by one. The query "
-                "is literal text, not a regular expression or a glob. Returns "
-                "the file, the line number and the line itself; read the file "
-                "when you need the surrounding context."
+                "is literal text, not a regular expression or a glob, and is "
+                "not matched against file names: use workspace_list for those. "
+                "Returns the file, the line number and the line itself; read "
+                "the file when you need the surrounding context."
             ),
             "parameters": {
                 "type": "object",
@@ -54,12 +58,20 @@ WORKSPACE_TOOLS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "workspace_read",
-            "description": "Read a file from one of the operator's projects. Always read a file before rewriting it, so your version keeps what is already there.",
+            "description": (
+                "Read a file from one of the operator's projects, whole when "
+                "it fits. For a large file, find the place with "
+                "workspace_search and pass start_line and end_line to read "
+                "only the lines around it. Always read a file before rewriting "
+                "it, so your version keeps what is already there."
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "project": {"type": "string", "description": "Project name."},
                     "path": {"type": "string", "description": "File path relative to the project root."},
+                    "start_line": {"type": "integer", "description": "First line to read, counted from 1. Omit to start at the top.", "minimum": 1},
+                    "end_line": {"type": "integer", "description": "Last line to read. Omit to read to the end.", "minimum": 1},
                 },
                 "required": ["project", "path"],
                 "additionalProperties": False,
@@ -138,8 +150,8 @@ WORKSPACE_TOOLS: list[dict[str, Any]] = [
 class WorkspaceToolDispatcher:
     """Answers with a payload, ``{"error": ...}`` for ordinary failures. Never raises them."""
 
-    def __init__(self, workspace: Workspace | None = None) -> None:
-        self.workspace = workspace if workspace is not None else Workspace()
+    def __init__(self, workspace: Workspace) -> None:
+        self.workspace = workspace
 
     def call(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         try:
@@ -161,12 +173,9 @@ class WorkspaceToolDispatcher:
             return {"error": f"Unknown tool: {name}"}
 
         except WriteDenied as exc:
-            # Retrying the identical write would be declined again.
             return {"error": f"Write declined ({str(exc).rstrip('.')}). Do not retry the same change; ask what they would prefer instead."}
         except (WorkspaceError, ValueError, TypeError) as exc:
             return {"error": str(exc)}
-
-    # handlers
 
     def _list(self, arguments: dict[str, Any]) -> dict[str, Any]:
         project = arguments.get("project")
@@ -174,21 +183,56 @@ class WorkspaceToolDispatcher:
         if project in (None, ""):
             return {"projects": list(self.workspace.projects())}
 
-        return {"project": project, "files": self.workspace.list_files(project)}
+        return self.workspace.list_files(project, arguments.get("path"), arguments.get("max_chars"))
 
     def _search(self, arguments: dict[str, Any]) -> dict[str, Any]:
         return self.workspace.search(
             arguments.get("query"),
             project=arguments.get("project"),
             case_sensitive=bool(arguments.get("case_sensitive")),
+            max_chars=arguments.get("max_chars"),
         )
 
     def _read(self, arguments: dict[str, Any]) -> dict[str, Any]:
         project = arguments.get("project")
         path = arguments.get("path")
-        content = self.workspace.read(project, path)
+        lines = self.workspace.read(project, path).splitlines(keepends=True)
 
-        return {"project": project, "path": path, "content": content, "content_chars": len(content)}
+        start = 1 if arguments.get("start_line") is None else arguments["start_line"]
+        end = len(lines) if arguments.get("end_line") is None else arguments["end_line"]
+
+        if type(start) is not int or type(end) is not int:
+            return {"error": "start_line and end_line must be whole numbers."}
+
+        start = max(1, start)
+        end = min(end, len(lines))
+
+        if start > max(1, len(lines)):
+            return {"error": f"{project}/{path} has {len(lines)} lines, so start_line {start} is past the end."}
+
+        if lines and end < start:
+            return {"error": "end_line must not come before start_line."}
+
+        content = "".join(lines[start - 1 : end])
+        max_chars = arguments.get("max_chars")
+
+        result = {
+            "project": project,
+            "path": path,
+            "start_line": start,
+            "end_line": end,
+            "total_lines": len(lines),
+            "content": content,
+            "content_chars": len(content),
+        }
+
+        if max_chars and sum(map(len, lines)) > 2 * max_chars:
+            result["hint"] = (
+                "This file is large. Do not read it range after range unless the operator asked for all of it: "
+                "use workspace_search to find what is missing, or answer now."
+            )
+
+        return result
 
     def _write(self, arguments: dict[str, Any]) -> dict[str, Any]:
         content = arguments.get("content")

@@ -16,12 +16,13 @@ from typing import Any, Generator, Iterator
 from ..config import Config
 from .cancellation import Cancellation
 from .conversation import ContextStats, Conversation, ToolCall
-from .errors import ContextOverflow, ManhattanError, TransportError, TurnCancelled
+from .errors import ContextOverflow, ManhattanError, TurnCancelled
 from .events import (
     AgentError,
     AgentEvent,
     AgentNotice,
     AssistantFinished,
+    AssistantReading,
     AssistantStarted,
     AssistantThinking,
     AssistantToken,
@@ -32,9 +33,9 @@ from .events import (
 )
 from .events import TurnCancelled as TurnCancelledEvent
 from .events import TurnFinished, TurnStarted
-from .model import ChatTransport, ServerInfo, ToolCallAssembler
+from .model import LlamaServerClient, ServerInfo, ToolCallAssembler
 from .prompts import FINAL_ROUND_INSTRUCTION, build_system_prompt
-from .tools import ToolDispatcher, unauthorized_tool_result
+from .tools import ToolRegistry, unauthorized_tool_result
 
 
 
@@ -98,57 +99,54 @@ class RoundResult:
 
 
 class Agent:
-    def __init__(self, config: Config, transport: ChatTransport, tools: ToolDispatcher, *, conversation: Conversation | None = None) -> None:
+    def __init__(self, config: Config, transport: LlamaServerClient, tools: ToolRegistry) -> None:
         self.config = config
         self.transport = transport
         self.tools = tools
-        self.conversation = conversation or Conversation(build_system_prompt(tools.names, tools.knowledge_sources()))
+        self.conversation = Conversation(build_system_prompt(tools.names, tools.knowledge_sources()))
         self.cancellation = Cancellation()
         self.turns = 0
         # The window llama-server reports; model.context_tokens stands in until it does.
         self.server_context: int | None = None
+        # Prompt tokens the server has already read, so reading them again can be told from reading new text.
+        self.read_tokens = 0
         # Where the running turn's messages begin. Earlier ones may be trimmed for room.
         self._turn_start = 0
 
-        # Kept outside the round so an interrupted generation can be recorded.
+        # Text of the running generation, recorded when it is interrupted.
         self._partial: list[str] = []
 
-    # session control
-
     def clear(self) -> None:
-        # Rebuilt each time: /reset changes the tools offered, knowledge-index the folders.
+        # /reset may change the tools offered, and knowledge-index the folders.
         self.conversation.clear(build_system_prompt(self.tools.names, self.tools.knowledge_sources()))
         self.turns = 0
+        self.read_tokens = 0
 
     def cancel(self) -> None:
         self.cancellation.cancel()
 
     def _context_budget_chars(self) -> int:
-        """Characters a tool result may add before the context window overflows.
-
-        llama-server rejects the whole request once the prompt is too long, so each
-        result is bounded by the room actually left.
-        """
+        """Characters a tool result may add: an eighth of the window, or the room left when that is less."""
         stats = self.context_stats()
 
         # Room for the JSON framing, the tool-call message and estimate error.
         remaining_tokens = stats.usable - stats.used_tokens - 512
 
-        return max(0, int(remaining_tokens * self.config.model.chars_per_token))
+        return max(0, int(min(remaining_tokens, stats.limit / 8) * self.config.model.chars_per_token))
 
     def _make_room(self) -> int:
         """Past agent.context_warn_ratio, free earlier turns' room: their reasoning, then their tool results, oldest first.
 
-        Reasoning only served the turn that produced it, and documents are the bulk
-        of the window and can be read again. The questions and answers stay, and
-        so does everything in this turn, which the model is using.
+        The questions, the answers and everything in this turn stay.
         """
-        if self.context_stats().ratio < self.config.agent.context_warn_ratio:
+        stats = self.context_stats()
+
+        if stats.ratio < self.config.agent.context_warn_ratio:
             return 0
 
+        scale = max(1.0, stats.used_tokens / stats.estimated_tokens)
         self.conversation.drop_reasoning(before=self._turn_start)
-        # Well under the mark, because the server reads the conversation again after every trim.
-        target = self.config.agent.context_warn_ratio * 0.7
+        target = self.config.agent.context_warn_ratio * 0.7 / scale
         trimmed = 0
 
         while self.context_stats().ratio >= target and self.conversation.elide_oldest_tool_result(before=self._turn_start):
@@ -159,8 +157,7 @@ class Agent:
     def context_stats(self) -> ContextStats:
         model = self.config.model
         window = self.server_context or model.context_tokens
-        # At most half the window: an output budget tuned for one model must still leave input room on a smaller one.
-        return self.conversation.stats(limit=window, chars_per_token=model.chars_per_token, reserved_output=min(model.max_output_tokens, window // 2))
+        return self.conversation.stats(limit=window, chars_per_token=model.chars_per_token, reserved_output=min(model.max_output_tokens, window // 4))
 
     def server_info(self) -> ServerInfo:
         """Probe llama-server, remembering the context window it reports."""
@@ -171,24 +168,11 @@ class Agent:
 
         return info
 
-    def _ensure_server_context(self) -> None:
-        """Learn the context window once and keep it for the session.
-
-        The window changes only when llama-server restarts, so probing /props
-        every turn is wasted work. A ContextOverflow clears the cache, so a
-        window a restart shrank is picked up on the next turn, a larger one at
-        the next explicit probe.
-        """
-        if self.server_context is None:
-            self.server_info()
-
-    # the turn
-
     def run_turn(self, prompt: str) -> Iterator[AgentEvent]:
         """Run one user turn, yielding events.
 
-        The caller may stop consuming at any point. ``finally`` keeps the
-        conversation consistent either way.
+        The caller may stop consuming at any point: ``finally`` keeps the
+        conversation consistent.
         """
         prompt = prompt.strip()
 
@@ -198,7 +182,7 @@ class Agent:
         self.cancellation.reset()
         self._partial = []
 
-        workspace = getattr(self.tools, "workspace", None)
+        workspace = self.tools.workspace
 
         if workspace is not None:
             workspace.begin_turn()
@@ -208,11 +192,13 @@ class Agent:
         settled = False
 
         self.conversation.add_user(prompt)
-        yield TurnStarted(prompt=prompt)
+        yield TurnStarted()
 
         try:
-            # The window sizes tool-result room. Learn it once and reuse it.
-            self._ensure_server_context()
+            # Asked once per session. A ContextOverflow clears it.
+            if self.server_context is None:
+                self.server_info()
+
             yield from self._drive(started)
             settled = True
         except TurnCancelled:
@@ -222,18 +208,18 @@ class Agent:
                 self.conversation.add_assistant(partial, interrupted=True)
 
             settled = True
-            yield TurnCancelledEvent(partial_text=partial)
+            yield TurnCancelledEvent()
         except ManhattanError as exc:
-            # A restart may have shrunk the window. Re-probe before the next turn.
+            # The next turn asks the server for its window again.
             if isinstance(exc, ContextOverflow):
                 self.server_context = None
 
-            # The user message is rolled back too, so a retry starts clean.
+            # The user message goes too, so a retry starts clean.
             self.conversation.rollback(checkpoint)
             written = workspace.turn_writes if workspace is not None else []
 
             if written:
-                # Files already written outlive the rollback. Keep a record of them.
+                # Files already saved outlive the rollback, so the conversation keeps a record of them.
                 self.conversation.add_user(prompt)
                 self.conversation.add_assistant(
                     f"(This turn failed before finishing: {exc.message} These files were already saved: {', '.join(written)}.)", interrupted=True
@@ -269,15 +255,18 @@ class Agent:
             completion_tokens = result.completion_tokens or completion_tokens
 
             if result.prompt_tokens:
+                self.read_tokens = result.prompt_tokens
                 self.conversation.record_prompt_tokens(result.prompt_tokens)
 
             if not result.tool_calls:
                 self.conversation.add_assistant(result.text)
-                yield AssistantFinished(text=result.text, finish_reason=result.finish_reason, round_index=round_index)
+                yield AssistantFinished(text=result.text)
                 self.turns += 1
 
+                if result.finish_reason == "length":
+                    yield AgentNotice('The output limit was reached, so the answer is incomplete. Send "continue" to go on.')
+
                 yield TurnFinished(
-                    text=result.text,
                     rounds=round_index + 1,
                     tool_calls=tool_calls_made,
                     elapsed=perf_counter() - started,
@@ -287,7 +276,7 @@ class Agent:
                 return
 
             if result.text:
-                yield AssistantFinished(text=result.text, finish_reason=result.finish_reason, round_index=round_index)
+                yield AssistantFinished(text=result.text)
 
             calls = [(call.name, call.arguments) for call in result.tool_calls]
             repeats = repeats + 1 if all(key in answers for key in calls) else 0
@@ -300,7 +289,6 @@ class Agent:
                 continue
 
             self.conversation.add_assistant(result.text or None, tool_calls=result.tool_calls, reasoning=result.reasoning)
-            # Saved above, so an interruption between tools must not record it again.
             self._partial = []
 
             for key, call in zip(calls, result.tool_calls):
@@ -323,14 +311,10 @@ class Agent:
             if round_index + 1 == max_rounds:
                 yield AgentNotice("Tool budget reached; answering with what has been gathered.")
 
-        # Unreachable: the final round has no tools and always returns above.
-        raise TransportError("The model kept requesting tools after they were disabled.")
-
     def _stream_round(self, specs: list[dict[str, Any]], *, allow_tools: bool) -> Generator[AgentEvent, None, RoundResult]:
         assembler = ToolCallAssembler()
         self._partial = []
         reasoning: list[str] = []
-        reasoning_chars = 0
         finish_reason: str | None = None
         prompt_tokens: int | None = None
         completion_tokens: int | None = None
@@ -340,6 +324,10 @@ class Agent:
         if trimmed:
             yield AgentNotice(f"Trimmed {trimmed} older tool result{'' if trimmed == 1 else 's'} to free context; /history keeps the full text.")
 
+        if allow_tools and self._context_budget_chars() == 0:
+            allow_tools = False
+            yield AgentNotice("The context is full; answering with what has been gathered.")
+
         messages = self.conversation.wire()
         tools_withheld = bool(specs) and not allow_tools
         guard = ToolCallTextGuard(self.config.model.tool_call_marker) if tools_withheld else None
@@ -347,19 +335,19 @@ class Agent:
         if tools_withheld:
             messages.append({"role": "system", "content": FINAL_ROUND_INSTRUCTION})
 
-        # The same output budget the context accounting reserves.
         max_tokens = self.context_stats().reserved_output
-        # Withheld tools are still described, because the template puts them at the top of the prompt.
-        # Dropping them costs a full reprocess of the cache.
+        # Withheld tools are still described: they sit at the top of the prompt, and removing them discards its cache.
         stream = self.transport.stream_chat(messages, specs, cancellation=self.cancellation, allow_tools=allow_tools, max_tokens=max_tokens)
 
         for delta in stream:
             self.cancellation.raise_if_cancelled()
 
+            if delta.prompt_percent is not None and min(self.read_tokens, delta.prompt_total) - delta.prompt_cached > 1000:
+                yield AssistantReading(percent=delta.prompt_percent)
+
             if delta.reasoning:
                 reasoning.append(delta.reasoning)
-                reasoning_chars += len(delta.reasoning)
-                yield AssistantThinking(chars=reasoning_chars)
+                yield AssistantThinking()
 
             content = guard.feed(delta.content) if guard else delta.content
 
@@ -409,34 +397,31 @@ class Agent:
         )
 
     def _run_tool(self, call: ToolCall, *, cut_off: bool = False) -> Iterator[AgentEvent]:
-        # Checked against this session's tools: a disabled tool is refused too.
+        # Covers invented tools and the ones this session has off.
         if call.name not in self.tools.names:
-            # An invented capability is reported to the model. Continuing...
-            yield ToolStarted(call_id=call.id, name=call.name, title=call.name)
+            yield ToolStarted(name=call.name, title=call.name)
             self.conversation.add_tool_result(call, unauthorized_tool_result(call.name, self.tools.names))
-            yield ToolFailed(call_id=call.id, name=call.name, error=f"{call.name} is not an available tool.")
+            yield ToolFailed(error=f"{call.name} is not an available tool.")
             return
 
         try:
             arguments = call.parsed_arguments()
         except ValueError as exc:
             presentation = self.tools.describe_call(call.name, {})
-            yield ToolStarted(call_id=call.id, name=call.name, title=presentation.title, details=presentation.details)
+            yield ToolStarted(name=call.name, title=presentation.title, details=presentation.details)
             error = "The call reached the output limit and was cut off. Write a smaller file first, then extend it with workspace_edit." if cut_off else str(exc)
             self.conversation.add_tool_result(call, dumps({"error": error}, ensure_ascii=False))
-            yield ToolFailed(call_id=call.id, name=call.name, error="The call reached the output limit." if cut_off else "Malformed tool arguments.", detail=call.arguments[:400])
+            yield ToolFailed(error="The call reached the output limit." if cut_off else "Malformed tool arguments.", detail=call.arguments[:400])
             return
 
         presentation = self.tools.describe_call(call.name, arguments)
-        yield ToolStarted(call_id=call.id, name=call.name, title=presentation.title, details=presentation.details, arguments=arguments)
+        yield ToolStarted(name=call.name, title=presentation.title, details=presentation.details, arguments=arguments)
 
         outcome = self.tools.invoke(call, arguments, self._context_budget_chars())
         self.conversation.add_tool_result(call, outcome.content)
 
         if outcome.ok:
             yield ToolFinished(
-                call_id=call.id,
-                name=call.name,
                 summary=outcome.presentation.title,
                 details=outcome.presentation.details,
                 duration_ms=outcome.duration_ms,
@@ -444,4 +429,4 @@ class Agent:
                 raw=outcome.content,
             )
         else:
-            yield ToolFailed(call_id=call.id, name=call.name, error=outcome.error or "Tool failed.", duration_ms=outcome.duration_ms, detail=outcome.detail)
+            yield ToolFailed(error=outcome.error or "Tool failed.", detail=outcome.detail)

@@ -10,7 +10,7 @@ from json import JSONDecodeError, loads
 from math import ceil
 from time import time
 from dataclasses import dataclass, field
-from typing import Any, Iterable, Iterator, Literal
+from typing import Any, Iterable, Literal
 
 
 
@@ -51,7 +51,7 @@ class ToolCall:
         try:
             self.parsed_arguments()
         except ValueError:
-            # One call with broken JSON makes llama-server reject the whole request.
+            # llama-server rejects a request that holds a call with broken JSON.
             arguments = "{}"
 
         return {"id": self.id, "type": "function", "function": {"name": self.name, "arguments": arguments}}
@@ -69,9 +69,9 @@ class Message:
     name: str | None = None
     created: float = field(default_factory=time)
     interrupted: bool = False
-    # A tool result trimmed to free context: the model is sent a stub, the transcript keeps the text.
+    # Trimmed to free context: the model is sent a stub, the transcript keeps the text.
     elided: bool = False
-    # Thinking that led to a tool call. Sent back so the model keeps its plan across rounds, as its chat template expects.
+    # Thinking that led to a tool call, sent back so the model keeps its plan across rounds.
     reasoning: str | None = None
 
     @property
@@ -82,7 +82,7 @@ class Message:
         return self.content
 
     def estimated_tokens(self, chars_per_token: float) -> int:
-        # The chat template wraps every message in role and separator tokens.
+        # 4 covers the role and separator tokens of the chat template.
         total = 4 + estimate_tokens(self.sent_content, chars_per_token) + estimate_tokens(self.reasoning, chars_per_token)
 
         for call in self.tool_calls:
@@ -93,7 +93,6 @@ class Message:
     def to_wire(self) -> dict[str, Any]:
         payload: dict[str, Any] = {"role": self.role}
 
-        # An empty string interoperates better than null on tool-call turns.
         payload["content"] = self.sent_content if self.sent_content is not None else ""
 
         if self.tool_calls:
@@ -145,7 +144,7 @@ class ContextStats:
 
     @property
     def ratio(self) -> float:
-        """Fraction of the usable window consumed, preferring server-reported usage."""
+        """Fraction of the usable window consumed."""
         return min(1.0, self.used_tokens / self.usable)
 
     @property
@@ -167,16 +166,8 @@ class Conversation:
         self._system_prompt = system_prompt
         self._messages: list[Message] = [Message(role="system", content=system_prompt)]
         self.last_prompt_tokens: int | None = None
-        # How many messages that count covered
+        # How many messages that count covers.
         self._measured: int | None = None
-
-    # access
-
-    def __len__(self) -> int:
-        return len(self._messages)
-
-    def __iter__(self) -> Iterator[Message]:
-        return iter(self._messages)
 
     @property
     def messages(self) -> tuple[Message, ...]:
@@ -188,46 +179,30 @@ class Conversation:
     def wire(self) -> list[dict[str, Any]]:
         return [message.to_wire() for message in self._messages]
 
-    # mutation
+    def add_user(self, content: str) -> None:
+        self._messages.append(Message(role="user", content=content))
 
-    def add_user(self, content: str) -> Message:
-        message = Message(role="user", content=content)
-        self._messages.append(message)
-        return message
+    def add_assistant(self, content: str | None, *, tool_calls: Iterable[ToolCall] = (), interrupted: bool = False, reasoning: str | None = None) -> None:
+        self._messages.append(Message(role="assistant", content=content, tool_calls=tuple(tool_calls), interrupted=interrupted, reasoning=reasoning))
 
-    def add_assistant(self, content: str | None, *, tool_calls: Iterable[ToolCall] = (), interrupted: bool = False, reasoning: str | None = None) -> Message:
-        message = Message(role="assistant", content=content, tool_calls=tuple(tool_calls), interrupted=interrupted, reasoning=reasoning)
-        self._messages.append(message)
-        return message
+    def add_tool_result(self, call: ToolCall, content: str) -> None:
+        self._messages.append(Message(role="tool", content=content, tool_call_id=call.id, name=call.name))
 
-    def add_tool_result(self, call: ToolCall, content: str) -> Message:
-        message = Message(role="tool", content=content, tool_call_id=call.id, name=call.name)
-        self._messages.append(message)
-        return message
-
-    def clear(self, system_prompt: str | None = None) -> None:
-        """Keep only the system message, replaced by ``system_prompt`` when given."""
-        if system_prompt is not None:
-            self._system_prompt = system_prompt
-
+    def clear(self, system_prompt: str) -> None:
+        """Start over with ``system_prompt`` as the only message."""
+        self._system_prompt = system_prompt
         self.restore(())
 
-    def restore(self, messages: Iterable[Message]) -> int:
-        """Replace the conversation with loaded messages, keeping the pinned system prompt. Returns the restored count."""
-        restored = list(messages)
-        self._messages = [Message(role="system", content=self._system_prompt), *restored]
+    def restore(self, messages: Iterable[Message]) -> None:
+        """Replace the conversation with loaded messages, keeping the pinned system prompt."""
+        self._messages = [Message(role="system", content=self._system_prompt), *messages]
         self.last_prompt_tokens = None
         self._measured = None
-        return len(restored)
 
     def elide_oldest_tool_result(self, before: int) -> bool:
-        """Trim the oldest tool result among the first ``before`` messages.
-
-        The server's last count no longer describes what will be sent, so the
-        estimate stands in until the next request is measured.
-        """
+        """Trim the oldest tool result among the first ``before`` messages. False when there is none."""
         for message in self._messages[:before]:
-            # Anything shorter than the stub would grow.
+            # Shorter ones are smaller than the stub.
             if message.role == "tool" and not message.elided and len(message.content or "") > 100:
                 message.elided = True
                 self.last_prompt_tokens = None
@@ -236,31 +211,18 @@ class Conversation:
 
         return False
 
-    def drop_reasoning(self, before: int) -> int:
-        """Forget the thinking kept among the first ``before`` messages. Returns how many lost it.
-
-        Only the turn that produced it needs the plan. Like eliding, this changes
-        what will be sent, so the estimate stands in until the next measurement.
-        """
-        dropped = 0
-
+    def drop_reasoning(self, before: int) -> None:
+        """Forget the thinking kept among the first ``before`` messages."""
         for message in self._messages[:before]:
             if message.reasoning:
                 message.reasoning = None
-                dropped += 1
-
-        if dropped:
-            self.last_prompt_tokens = None
-            self._measured = None
-
-        return dropped
+                self.last_prompt_tokens = None
+                self._measured = None
 
     def record_prompt_tokens(self, tokens: int) -> None:
         """The server's count for the conversation as it stands now, before the reply."""
         self.last_prompt_tokens = tokens
         self._measured = len(self._messages)
-
-    # transactional turn support
 
     def checkpoint(self) -> int:
         return len(self._messages)
@@ -293,21 +255,18 @@ class Conversation:
 
         return False
 
-    def drop_dangling_tool_calls(self) -> int:
-        """Remove assistant tool calls whose results are missing, and return how many."""
+    def drop_dangling_tool_calls(self) -> None:
+        """Remove assistant tool calls whose results are missing."""
         answered = {message.tool_call_id for message in self._messages if message.role == "tool" and message.tool_call_id}
 
         keep: list[Message] = []
-        removed = 0
 
         for message in self._messages:
             if message.role == "assistant" and message.tool_calls:
                 calls = tuple(call for call in message.tool_calls if call.id in answered)
 
                 if len(calls) < len(message.tool_calls):
-                    removed += 1
-
-                    # Nothing was answered and no text was produced: nothing is left to keep.
+                    # Neither an answer nor text: nothing to keep.
                     if not calls and not (message.content or "").strip():
                         continue
 
@@ -316,9 +275,6 @@ class Conversation:
             keep.append(message)
 
         self._messages = keep
-        return removed
-
-    # accounting
 
     def stats(self, *, limit: int, chars_per_token: float, reserved_output: int = 0) -> ContextStats:
         system_tokens = 0
@@ -385,11 +341,11 @@ class Conversation:
 
 
 
-def messages_from_transcript(entries: Iterable[dict[str, Any]]) -> list[Message]:
-    """Rebuild messages from a saved transcript. Entries that are malformed or carry an unknown role are skipped.
 
-    The inverse of ``Conversation.transcript``. Reasoning and tool names are not
-    persisted, so they come back empty. A loaded turn keeps its text and call ids.
+def messages_from_transcript(entries: Iterable[dict[str, Any]]) -> list[Message]:
+    """Rebuild messages from a saved transcript, skipping malformed entries and unknown roles.
+
+    Reasoning and tool names are not persisted, so they come back empty.
     """
     messages: list[Message] = []
 

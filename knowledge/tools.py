@@ -50,7 +50,7 @@ KNOWLEDGE_TOOLS: list[dict[str, Any]] = [
                     "path": {"type": "string", "description": "Document path returned by search."},
                     "max_chars": {
                         "type": "integer",
-                        "description": "Maximum amount of document text to return. Use 8000-12000 normally.",
+                        "description": "Maximum amount of document text to return. Omit it to get as much as the context allows.",
                         "minimum": MIN_TOOL_READ_CHARS,
                         "maximum": MAX_TOOL_READ_CHARS,
                     },
@@ -69,8 +69,8 @@ KNOWLEDGE_TOOLS: list[dict[str, Any]] = [
 class KnowledgeToolDispatcher:
     """Answers with a payload, ``{"error": ...}`` for ordinary failures. Never raises them."""
 
-    def __init__(self, gateway: KnowledgeBase | None = None) -> None:
-        self.gateway = gateway if gateway is not None else KnowledgeBase()
+    def __init__(self) -> None:
+        self.gateway = KnowledgeBase()
 
     def call(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         try:

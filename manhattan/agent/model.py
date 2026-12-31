@@ -1,22 +1,23 @@
 """Model transport for llama-server's ``/v1/chat/completions`` endpoint.
 
-Turns a request into a stream of :class:`StreamDelta`
+Turns a request into a stream of :class:`StreamDelta`.
 """
 
 from __future__ import annotations
 
 from json import dumps, JSONDecodeError, loads
 from dataclasses import dataclass
-from http.client import HTTPException
-from typing import Any, Iterator, Protocol
-from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from http.client import HTTPConnection, HTTPException, HTTPResponse
+from socket import SHUT_RDWR
+from typing import Any, Iterator
+from urllib.parse import urlsplit
+from urllib.request import ProxyHandler, Request, build_opener
 
 from ..config import ModelConfig
 from ..security import require_local_endpoint
 from .cancellation import Cancellation
 from .conversation import ToolCall
-from .errors import ContextOverflow, ManhattanError, ProtocolError, RequestRejected, TransportError, TurnCancelled
+from .errors import ContextOverflow, ManhattanError, ProtocolError, RequestRejected, TransportError
 
 
 
@@ -30,6 +31,11 @@ class StreamDelta:
     tool_call_deltas: tuple[dict[str, Any], ...] = ()
     finish_reason: str | None = None
     usage: dict[str, Any] | None = None
+    # Share of the prompt read so far, sent before the first token.
+    prompt_percent: int | None = None
+    # Tokens in the whole prompt, and how many of them the server kept from the last one.
+    prompt_total: int = 0
+    prompt_cached: int = 0
 
 @dataclass
 class ServerInfo:
@@ -37,16 +43,6 @@ class ServerInfo:
     model: str | None = None
     context_tokens: int | None = None
     error: str | None = None
-
-
-
-
-
-class ChatTransport(Protocol):
-    """What the agent loop depends on. Tests substitute a fake."""
-
-    def stream_chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None, *, cancellation: Cancellation | None = None, allow_tools: bool = True, max_tokens: int | None = None) -> Iterator[StreamDelta]: ...
-    def server_info(self) -> ServerInfo: ...
 
 
 
@@ -60,7 +56,7 @@ class ToolCallAssembler:
     """
 
     def __init__(self) -> None:
-        # In arrival order, which a dict keeps.
+        # In arrival order.
         self._slots: dict[int, dict[str, Any]] = {}
 
     def feed(self, deltas: tuple[dict[str, Any], ...]) -> None:
@@ -93,11 +89,7 @@ class ToolCallAssembler:
                     slot["arguments"] += arguments
 
     def progress(self) -> tuple[int, str | None]:
-        """Argument characters gathered so far, and the name of the call still receiving them.
-
-        Drives a progress indicator while a large tool call, such as a
-        whole-file write, streams in.
-        """
+        """Argument characters gathered so far, and the name of the call still receiving them."""
         total = 0
         active: str | None = None
 
@@ -149,6 +141,15 @@ def delta_from_chunk(chunk: dict[str, Any]) -> StreamDelta:
     usage = chunk.get("usage")
     usage = usage if isinstance(usage, dict) else None
 
+    progress = chunk.get("prompt_progress")
+
+    if isinstance(progress, dict):
+        total, cached, processed = (progress.get(key) for key in ("total", "cache", "processed"))
+
+        # Counted without the cached part, which costs no time.
+        if all(isinstance(value, int) for value in (total, cached, processed)) and total > cached:
+            return StreamDelta(prompt_percent=100 * (processed - cached) // (total - cached), prompt_total=total, prompt_cached=cached)
+
     choices = chunk.get("choices")
 
     if not isinstance(choices, list) or not choices:
@@ -163,7 +164,7 @@ def delta_from_chunk(chunk: dict[str, Any]) -> StreamDelta:
     finish_reason = choice.get("finish_reason")
     finish_reason = finish_reason if isinstance(finish_reason, str) else None
 
-    # Streaming responses use `delta` and some builds send a final `message`.
+    # A streaming chunk carries `delta`, and a final one may carry `message`.
     payload = choice.get("delta")
 
     if not isinstance(payload, dict):
@@ -198,10 +199,7 @@ class LlamaServerClient:
     config: ModelConfig
 
     def __post_init__(self) -> None:
-        # Last point before a socket is opened.
         self.config.endpoint = require_local_endpoint(self.config.endpoint)
-
-    # request building
 
     def build_payload(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None, *, allow_tools: bool, max_tokens: int | None = None) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -212,63 +210,56 @@ class LlamaServerClient:
             "max_tokens": max_tokens or self.config.max_output_tokens,
             "stream": True,
             "stream_options": {"include_usage": True},
+            # llama-server's own field: progress events while it reads the prompt.
+            "return_progress": True,
         }
 
         if tools:
             payload["tools"] = tools
-            # parallel_tool_calls is left to llama-server, which allows several per round when the chat template supports them.
             payload["tool_choice"] = "auto" if allow_tools else "none"
 
         return payload
-
-    # streaming
 
     def stream_chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None, *, cancellation: Cancellation | None = None, allow_tools: bool = True, max_tokens: int | None = None) -> Iterator[StreamDelta]:
         cancellation = cancellation or Cancellation()
         payload = self.build_payload(messages, tools, allow_tools=allow_tools, max_tokens=max_tokens)
         body = dumps(payload, ensure_ascii=False).encode("utf-8")
 
-        request = Request(self.config.chat_url, data=body, method="POST", headers={"Content-Type": "application/json", "Accept": "text/event-stream"})
-
-        cancellation.raise_if_cancelled()
+        url = urlsplit(self.config.chat_url)
+        # A direct connection, so the conversation never goes through a proxy.
+        connection = HTTPConnection(url.hostname, url.port or 80, timeout=self.config.request_timeout)
+        link = None
 
         try:
-            response = urlopen(request, timeout=self.config.request_timeout)
-        except HTTPError as exc:
-            raise _rejection_error(exc) from exc
-        except URLError as exc:
-            raise TransportError("Unable to reach llama-server.", detail=str(exc.reason)) from exc
+            connection.connect()
+            # Kept here, since the connection lets go of its socket once the headers arrive.
+            link = connection.sock
+
+            # On Ctrl+C the socket is shut down, which ends a blocked read.
+            with cancellation.attach(lambda: link.shutdown(SHUT_RDWR)):
+                connection.request("POST", url.path, body, {"Content-Type": "application/json", "Accept": "text/event-stream"})
+
+                with connection.getresponse() as response:
+                    if response.status != 200:
+                        raise _rejection_error(response)
+
+                    yield from self._read_stream(response, cancellation)
         except TimeoutError as exc:
             raise TransportError("llama-server did not respond in time.", detail=str(exc)) from exc
-
-        try:
-            with cancellation.attach(response.close):
-                yield from self._read_stream(response, cancellation)
+        except (OSError, HTTPException) as exc:
+            cancellation.raise_if_cancelled()
+            raise TransportError("The connection to llama-server was interrupted." if link else "Unable to reach llama-server.", detail=str(exc)) from exc
         finally:
-            try:
-                response.close()
-            except Exception:  # noqa: BLE001 - teardown must not mask errors
-                pass
+            connection.close()
 
-    def _read_stream(self, response: Any, cancellation: Cancellation) -> Iterator[StreamDelta]:
+    def _read_stream(self, response: HTTPResponse, cancellation: Cancellation) -> Iterator[StreamDelta]:
         while True:
+            raw_line = response.readline()
+            # A cancelled read ends like a finished one.
             cancellation.raise_if_cancelled()
 
-            try:
-                raw_line = response.readline()
-            except Exception as exc:  # noqa: BLE001 - see below
-                # Cancelling closes the socket mid-read, which http.client can surface as almost anything.
-                # After cancel() all mean a clean stop.
-                if cancellation.cancelled:
-                    raise TurnCancelled() from exc
-
-                if isinstance(exc, (OSError, ValueError, HTTPException)):
-                    raise TransportError("The connection to llama-server was interrupted.", detail=str(exc)) from exc
-
-                raise
-
             if not raw_line:
-                return
+                raise HTTPException("The stream ended before [DONE].")
 
             try:
                 line = raw_line.decode("utf-8").strip()
@@ -291,16 +282,15 @@ class LlamaServerClient:
 
             yield delta_from_chunk(chunk)
 
-    # introspection
-
     def server_info(self) -> ServerInfo:
         """Best-effort backend probe. Never raises."""
         try:
             request = Request(self.config.props_url, method="GET", headers={"Accept": "application/json"})
 
-            with urlopen(request, timeout=self.config.connect_timeout) as response:
+            # Loopback requests never go through a proxy.
+            with build_opener(ProxyHandler({})).open(request, timeout=self.config.connect_timeout) as response:
                 data = loads(response.read(1_000_000).decode("utf-8"))
-        # OSError covers URLError, HTTPError and timeouts; HTTPException a listener that is not llama-server.
+        # OSError covers URLError, HTTPError and timeouts.
         except (OSError, HTTPException) as exc:
             return ServerInfo(reachable=False, error=str(getattr(exc, "reason", exc)) or type(exc).__name__)
         # Undecodable bytes and invalid JSON are both ValueErrors.
@@ -315,7 +305,7 @@ class LlamaServerClient:
 
         context_tokens = data.get("n_ctx")
 
-        # Older builds report n_ctx only inside the default generation settings.
+        # n_ctx may come only inside the default generation settings.
         if not isinstance(context_tokens, int):
             settings = data.get("default_generation_settings")
             context_tokens = settings.get("n_ctx") if isinstance(settings, dict) else None
@@ -326,13 +316,9 @@ class LlamaServerClient:
 
 
 
-def _rejection_error(exc: HTTPError) -> ManhattanError:
-    """Map an HTTP error from llama-server to the right agent error.
-
-    An unreachable server, a refused request and a context overflow each need
-    a different fix.
-    """
-    body = _read_error_body(exc)
+def _rejection_error(response: HTTPResponse) -> ManhattanError:
+    """Map an HTTP error from llama-server to the right agent error."""
+    body = _read_error_body(response)
     error: dict[str, Any] = {}
 
     try:
@@ -359,7 +345,7 @@ def _rejection_error(exc: HTTPError) -> ManhattanError:
 
         return ContextOverflow(summary, detail=body)
 
-    headline = f"llama-server rejected the request (HTTP {exc.code})." if not message else f"llama-server rejected the request: {message}"
+    headline = f"llama-server rejected the request (HTTP {response.status})." if not message else f"llama-server rejected the request: {message}"
 
     return RequestRejected(headline, detail=body)
 
@@ -375,8 +361,8 @@ def _error_message(error: dict[str, Any]) -> str:
 
 
 
-def _read_error_body(exc: HTTPError) -> str:
+def _read_error_body(response: HTTPResponse) -> str:
     try:
-        return exc.read(4096).decode("utf-8", "replace")
-    except Exception:  # noqa: BLE001
-        return str(exc.reason)
+        return response.read(4096).decode("utf-8", "replace")
+    except Exception:
+        return str(response.reason)

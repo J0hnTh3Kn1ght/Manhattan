@@ -1,11 +1,8 @@
 """Query planning for the knowledge boundary.
 
 Both backends AND every token of a query, so a question phrased as a sentence
-matches nothing even when the corpus holds the answer. Grimoire builds its
-expression behind HTTP, so the widening happens here, in front of both.
-
-Stages run most precise first and stop at the first that finds anything: a
-query that works as written is never widened.
+rarely matches. Stages run most precise first and stop at the first that finds
+anything.
 """
 
 from __future__ import annotations
@@ -13,8 +10,8 @@ from __future__ import annotations
 from re import split
 from unicodedata import combining, normalize
 
-# Dropped only once the query as written found nothing.
-# Words with meaning in a security corpus are absent on purpose: "can" for the CAN bus, "no", "all", "key".
+# Dropped when the query as written finds nothing.
+# Words with meaning in a security corpus are left out, such as "can" for the CAN bus.
 STOPWORDS: frozenset[str] = frozenset(
     {
         "a", "about", "an", "and", "any", "are", "as", "at", "be", "been", "being", "but", "by",
@@ -29,13 +26,7 @@ STOPWORDS: frozenset[str] = frozenset(
 
 
 def fold(text: str) -> str:
-    """Text with its accents removed, the way the index already stores them.
-
-    Both backends tokenize with unicode61, which strips diacritics. Dropping
-    the combining marks is the load-bearing half: decompose without it and the
-    word split lands inside the word, sending "configuração" to the index as
-    "configurac" AND "a" AND "o", which matches nothing.
-    """
+    """Text with its accents removed, the way both indexes store it."""
     return "".join(character for character in normalize("NFKD", text) if not combining(character))
 
 
@@ -47,24 +38,20 @@ def terms_of(query: str) -> list[str]:
 
 
 def plan(query: str) -> list[list[str]]:
-    """Queries to try, most precise stage first, with one stage's results unioned. Empty when nothing is searchable.
+    """Queries to try, most precise stage first. Empty when nothing is searchable.
 
-    Stage 1 is the query as written, the only stage a working query reaches.
-    Stage 2 drops filler words. Stage 3 searches the most distinctive terms
-    separately, the union neither backend can express.
-
-    Every stage is folded, which is the only way an accented query survives
-    Grimoire's own tokenizer.
+    Stage 1 is the query as written, stage 2 drops filler words, and stage 3
+    searches the most distinctive terms separately, joining their results.
     """
     tokens = terms_of(query)
     folded = fold(query)
 
-    # Only combining marks folds away to nothing, and Grimoire refuses an empty query with a ValueError that is not a GatewayError.
+    # Grimoire refuses an empty query.
     if not folded.strip():
         return []
 
     stages: list[list[str]] = [[folded]]
-    # A one-character token carries no signal and matches almost everything.
+    # A one-character token matches almost everything.
     content = [token for token in tokens if token.lower() not in STOPWORDS and len(token) >= 2]
 
     if not content:
@@ -74,7 +61,7 @@ def plan(query: str) -> list[list[str]]:
         stages.append([" ".join(content)])
 
     if len(content) > 1:
-        # Longest first: a rare word discriminates better than a short one. Only four, since each costs one query per backend.
+        # Longest first, as the most distinctive. Four at most, since each costs one query per backend.
         stages.append(sorted(content, key=len, reverse=True)[:4])
 
     return stages

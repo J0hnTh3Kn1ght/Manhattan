@@ -7,7 +7,7 @@ endpoint stays within the loopback constraint of :mod:`manhattan.security`.
 
 from __future__ import annotations
 
-from os import environ as os_environ
+from os import environ
 from tomllib import loads, TOMLDecodeError
 from dataclasses import dataclass, field, fields, is_dataclass
 from pathlib import Path
@@ -34,11 +34,7 @@ class ConfigError(ValueError):
 
 
 def _server_endpoint() -> str:
-    """Where manhattan-server listens: SERVER_HOST and SERVER_PORT from config/profiles.conf.
-
-    The server's own settings are the one place to change its address.
-    The loopback check still applies when the configuration is loaded.
-    """
+    """Where manhattan-server listens: SERVER_HOST and SERVER_PORT from config/profiles.conf."""
     settings = {"SERVER_HOST": "127.0.0.1", "SERVER_PORT": "8080"}
 
     try:
@@ -65,11 +61,12 @@ def _server_endpoint() -> str:
 class ModelConfig:
     endpoint: str = field(default_factory=_server_endpoint)
     name: str = "local"
-    # Shown only while the server is offline; manhattan-setup writes the real name.
+    # Shown while the server is offline. Written by manhattan-setup.
     display_name: str = "local model"
-    # Stands in until llama-server reports its own window, and while it is unreachable.
+    # Used until llama-server reports its own window.
     context_tokens: int = 8192
-    max_output_tokens: int = 2048
+    # A ceiling. The agent also stays within a quarter of the window.
+    max_output_tokens: int = 32_768
     temperature: float = 0.2
     top_p: float = 0.95
     # Generation can run for minutes on CPU inference.
@@ -94,14 +91,13 @@ class ModelConfig:
 @dataclass
 class AgentConfig:
     max_tool_rounds: int = 4
-    # Safe for any model. Config/agent.toml tunes them for the installed one.
-    # Also capped by the room left in the window, and by the gateway's own security-relevant bounds.
-    tool_result_max_chars: int = 8_000
+    # Ceilings for any window. The agent also stays within an eighth of the window and the room left in it.
+    tool_result_max_chars: int = 40_000
     search_limit: int = DEFAULT_LIMIT
-    read_chars: int = 6_000
+    read_chars: int = 40_000
     context_warn_ratio: float = 0.85
 
-    # Writes under projects/, one approved diff at a time. Off by default here. Config/agent.toml ships it on.
+    # Writes under projects/, one approved diff at a time. config/agent.toml turns it on.
     workspace_enabled: bool = False
 
 
@@ -110,7 +106,7 @@ class AgentConfig:
 
 @dataclass
 class UIConfig:
-    """Presentation only. Nothing here affects the boundary."""
+    """Presentation only."""
 
     markdown: bool = True
     color: bool = True
@@ -132,7 +128,7 @@ class HardwareConfig:
 
     enabled: bool = False
     interval: float = 2.0
-    # Use a sensor's own critical limit when the driver publishes one; the levels below apply otherwise.
+    # Levels come from a sensor's own critical limit. The ones below apply without it.
     auto_levels: bool = True
     gpu_warn: float = 85.0
     gpu_hot: float = 95.0
@@ -345,7 +341,7 @@ def _coerce(section: Any, key: str, value: Any) -> Any:
 
     types, label = expected
 
-    # bool subclasses int: true must not pass for a number.
+    # bool is a subclass of int.
     if not isinstance(value, types) or (isinstance(value, bool) and declared != "bool"):
         raise ConfigError(f"{key} must be {label}.")
 
@@ -413,13 +409,13 @@ _ENV_MAP: tuple[tuple[str, str], ...] = (
     ("MANHATTAN_MAX_TOOL_ROUNDS", "agent.max_tool_rounds"),
     ("MANHATTAN_DEBUG", "debug"),
     ("MANHATTAN_COLOR", "ui.color"),
-    # The same variable places the workspace backups and the knowledge index.
+    # Also moves the workspace backups and the knowledge index.
     ("MANHATTAN_STATE_DIR", "history.state_dir"),
 )
 
 
 
-def _apply_env(config: Config, environ: dict[str, str]) -> None:
+def _apply_env(config: Config) -> None:
     for variable, key in _ENV_MAP:
         if variable not in environ:
             continue
@@ -435,7 +431,7 @@ def _apply_env(config: Config, environ: dict[str, str]) -> None:
             continue
 
         if key == "history.state_dir":
-            # Empty means unset; Path("") would be the current directory.
+            # Empty means unset.
             if raw.strip():
                 config.history.state_dir = Path(raw).expanduser()
 
@@ -457,10 +453,8 @@ def load_files(paths: Iterable[Path]) -> Config:
 
 
 
-def load_config(path: Path | None = None, *, environ: dict[str, str] | None = None) -> Config:
+def load_config(path: Path | None = None) -> Config:
     """Build the effective configuration. ``path`` overrides file discovery."""
-    environ = dict(os_environ if environ is None else environ)
-
     if path is not None:
         candidates = [path]
     elif "MANHATTAN_CONFIG" in environ:
@@ -469,7 +463,7 @@ def load_config(path: Path | None = None, *, environ: dict[str, str] | None = No
         candidates = [PROJECT_ROOT / "config" / "agent.toml", USER_CONFIG_FILE]
 
     config = load_files(candidate for candidate in candidates if candidate.is_file())
-    _apply_env(config, environ)
+    _apply_env(config)
     config.model.endpoint = require_local_endpoint(config.model.endpoint)
 
     return config
@@ -494,9 +488,8 @@ def _toml_value(value: Any) -> str:
 def dump_toml(config: Config, baseline: Config | None = None) -> str:
     """Serialize the configuration to TOML. With ``baseline``, only what differs from it.
 
-    /config save passes the shipped config/agent.toml as the baseline, so the
-    user file holds the operator's own changes and never pins what
-    manhattan-setup writes there when the model changes.
+    /config save passes config/agent.toml as the baseline, so the user file holds
+    only the operator's own changes.
     """
     lines: list[str] = [
         "# Manhattan agent configuration.",
@@ -515,9 +508,12 @@ def dump_toml(config: Config, baseline: Config | None = None) -> str:
     if changed(None, "debug", config.debug):
         lines += [f"debug = {_toml_value(config.debug)}", ""]
 
-    # workspace_enabled grants a capability, so a save never carries it. The style tables go below as sub-tables;
-    # state_dir is kept so a save does not move transcripts.
-    skipped = {"workspace_enabled", "theme", "prompt_style"}
+    # The style tables go below as sub-tables.
+    skipped = {"theme", "prompt_style"}
+
+    # Grants a capability, so a save carries it only when it is off.
+    if config.agent.workspace_enabled:
+        skipped.add("workspace_enabled")
 
     for name, section in config_sections(config).items():
         values = [f"{item.name} = {_toml_value(getattr(section, item.name))}" for item in fields(section) if item.name not in skipped and changed(name, item.name, getattr(section, item.name))]

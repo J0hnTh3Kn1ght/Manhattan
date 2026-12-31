@@ -11,7 +11,7 @@ from json import dumps
 from time import perf_counter
 from copy import deepcopy
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any
 
 from knowledge.gateway import KnowledgeBase
 from knowledge.gateway.config import MIN_TOOL_READ_CHARS
@@ -20,7 +20,7 @@ from knowledge.tools import KNOWLEDGE_TOOLS, KnowledgeToolDispatcher
 from workspace import WORKSPACE_TOOLS, Workspace, WorkspaceToolDispatcher
 
 from ..config import AgentConfig
-from ..security import AUTHORIZED_TOOLS, WORKSPACE_TOOL_NAMES, SecurityViolation, require_authorized_tool
+from ..security import WORKSPACE_TOOL_NAMES, SecurityViolation, require_authorized_tool
 from .conversation import ToolCall
 
 
@@ -41,7 +41,7 @@ class ToolOutcome:
     ok: bool
     content: str
     presentation: ToolPresentation
-    duration_ms: float
+    duration_ms: float = 0.0
     error: str | None = None
     detail: str | None = None
 
@@ -53,20 +53,8 @@ class ToolOutcome:
 
 
 
-class ToolDispatcher(Protocol):
-    @property
-    def names(self) -> tuple[str, ...]: ...
-    def specs(self) -> list[dict[str, Any]]: ...
-    def knowledge_sources(self) -> dict[str, int]: ...
-    def describe_call(self, name: str, arguments: dict[str, Any]) -> ToolPresentation: ...
-    def invoke(self, call: ToolCall, arguments: dict[str, Any], budget_chars: int | None = None) -> ToolOutcome: ...
-
-
-
-
-
 def _is_int(value: Any) -> bool:
-    """``bool`` subclasses ``int`` and must not qualify."""
+    """An ``int`` that is not a ``bool``."""
     return isinstance(value, int) and not isinstance(value, bool)
 
 
@@ -79,20 +67,20 @@ def _human_size(chars: int) -> str:
 
 
 
-def _shorten(text: str, limit: int = 72) -> str:
+def _shorten(text: str) -> str:
     text = " ".join(text.split())
 
-    if len(text) <= limit:
+    if len(text) <= 88:
         return text
 
-    return text[: limit - 1] + "…"
+    return text[:87] + "…"
 
 
 
-def _shorten_path(source: str, path: str, limit: int = 88) -> str:
+def _shorten_path(source: str, path: str) -> str:
     """Render ``source / path`` compactly, eliding the middle of the path."""
     prefix = f"{source} / "
-    budget = max(16, limit - len(prefix))
+    budget = max(16, 88 - len(prefix))
     path = " ".join(path.split())
 
     if len(path) <= budget:
@@ -117,22 +105,19 @@ class ToolRegistry:
     :data:`manhattan.security.AUTHORIZED_TOOLS`.
     """
 
-    def __init__(self, config: AgentConfig, gateway: KnowledgeBase | None = None, dispatcher: KnowledgeToolDispatcher | None = None, workspace: Workspace | None = None) -> None:
+    def __init__(self, config: AgentConfig, workspace: Workspace | None = None) -> None:
         self.config = config
-        self.gateway = gateway
-        self._dispatcher = dispatcher
-        # None when writing is off, so the workspace tools are never offered.
+        self._dispatcher: KnowledgeToolDispatcher | None = None
+        # None when writing is off.
         self.workspace = workspace
         self._workspace_dispatcher = WorkspaceToolDispatcher(workspace) if workspace is not None else None
         self._specs = self._build_specs()
-
-    # lazy gateway
 
     @property
     def dispatcher(self) -> KnowledgeToolDispatcher:
         """Built on first use, so a broken Grimoire is a tool failure, not a startup crash."""
         if self._dispatcher is None:
-            self._dispatcher = KnowledgeToolDispatcher(self.gateway)
+            self._dispatcher = KnowledgeToolDispatcher()
 
         return self._dispatcher
 
@@ -142,18 +127,8 @@ class ToolRegistry:
         return self.dispatcher.gateway
 
     def knowledge_sources(self) -> dict[str, int]:
-        """The operator's own knowledge folders and their document counts.
-
-        The local index alone, read directly rather than through ``dispatcher``:
-        the prompt is built at startup, which is what that property defers the
-        Grimoire client out of. index_summary answers {} with no index.
-        """
-        gateway = self._dispatcher.gateway if self._dispatcher is not None else self.gateway
-        local = gateway.local if gateway is not None else LocalKnowledge()
-
-        return local.index_summary()
-
-    # schema
+        """The operator's own knowledge folders and their document counts. Empty with no index."""
+        return LocalKnowledge().index_summary()
 
     def _build_specs(self) -> list[dict[str, Any]]:
         offered = [*KNOWLEDGE_TOOLS, *(WORKSPACE_TOOLS if self.workspace is not None else ())]
@@ -161,11 +136,10 @@ class ToolRegistry:
         for spec in offered:
             require_authorized_tool(spec.get("function", {}).get("name", ""))
 
-        # A private copy: nothing that mutates the module-level schemas reaches the boundary.
         return deepcopy(offered)
 
     def specs(self) -> list[dict[str, Any]]:
-        """A copy, so no caller can rewrite the boundary's own tool list."""
+        """A copy, so no caller can change the tool list."""
         return deepcopy(self._specs)
 
     @property
@@ -175,15 +149,13 @@ class ToolRegistry:
     def describe_tool(self, name: str) -> str:
         return next((str(spec["function"].get("description", "")) for spec in self._specs if spec["function"]["name"] == name), "")
 
-    # presentation
-
     def describe_call(self, name: str, arguments: dict[str, Any]) -> ToolPresentation:
         if name == "knowledge_search":
             details: tuple[str, ...] = ()
             query = arguments.get("query")
 
             if isinstance(query, str) and query.strip():
-                details += (_shorten(query, 88),)
+                details += (_shorten(query),)
 
             category = arguments.get("category")
 
@@ -199,7 +171,13 @@ class ToolRegistry:
 
         if name in {"knowledge_read", "workspace_read", "workspace_write"}:
             root = arguments.get("source" if name == "knowledge_read" else "project")
-            return ToolPresentation(name, (_shorten_path(str(root or "?"), str(arguments.get("path") or "?")),))
+            details = (_shorten_path(str(root or "?"), str(arguments.get("path") or "?")),)
+            start, end = arguments.get("start_line"), arguments.get("end_line")
+
+            if name == "workspace_read" and (_is_int(start) or _is_int(end)):
+                details += (f"lines {start if _is_int(start) else 1}-{end if _is_int(end) else 'end'}",)
+
+            return ToolPresentation(name, details)
 
         if name == "workspace_edit":
             location = _shorten_path(str(arguments.get("project") or "?"), str(arguments.get("path") or "?"))
@@ -209,12 +187,13 @@ class ToolRegistry:
 
         if name == "workspace_list":
             project = arguments.get("project")
-            details: tuple[str, ...] = (str(project),) if project else ("all projects",)
-            return ToolPresentation("workspace_list", details)
+            path = arguments.get("path")
+            location = _shorten_path(str(project), str(path)) if path else str(project)
+            return ToolPresentation("workspace_list", (location if project else "all projects",))
 
         if name == "workspace_search":
             query = arguments.get("query")
-            details = (_shorten(str(query), 88),) if isinstance(query, str) and query.strip() else ()
+            details = (_shorten(str(query)),) if isinstance(query, str) and query.strip() else ()
             project = arguments.get("project")
             details += (str(project),) if project else ("all projects",)
             return ToolPresentation("workspace_search", details)
@@ -247,6 +226,10 @@ class ToolRegistry:
             chars = payload.get("content_chars")
             chars = chars if isinstance(chars, int) else len(str(payload.get("content", "")))
             title = f"read {_human_size(chars)}"
+            total = payload.get("total_lines", 0)
+
+            if payload.get("end_line", 0) - payload.get("start_line", 1) + 1 < total:
+                title += f", lines {payload['start_line']}-{payload['end_line']} of {total}"
 
             if payload.get("truncated"):
                 title += " (truncated)"
@@ -287,14 +270,16 @@ class ToolRegistry:
                 return ToolPresentation(title, tuple(str(p) for p in projects[:6]))
 
             files = payload.get("files") or []
-            count = len(files)
+            count = payload.get("total_files", len(files))
             title = f"{count} file" + ("" if count == 1 else "s")
+
+            if "total_files" in payload:
+                title += ", one level shown"
+
             details: list[str] = [str(item.get("path", "")) for item in files[:4] if isinstance(item, dict)]
             return ToolPresentation(title, tuple(details))
 
         return ToolPresentation("done")
-
-    # normalization
 
     def normalize_arguments(self, name: str, arguments: dict[str, Any], budget_chars: int | None = None) -> dict[str, Any]:
         """Apply configured defaults and cap reads to the room left in the context."""
@@ -317,8 +302,6 @@ class ToolRegistry:
 
         return normalized
 
-    # execution
-
     def invoke(self, call: ToolCall, arguments: dict[str, Any], budget_chars: int | None = None) -> ToolOutcome:
         """Execute an authorized tool, bounded by ``budget_chars`` and the configured maximum.
 
@@ -326,97 +309,113 @@ class ToolRegistry:
         """
         started = perf_counter()
 
-        def elapsed() -> float:
-            return (perf_counter() - started) * 1000.0
-
         try:
             name = require_authorized_tool(call.name)
         except SecurityViolation as exc:
-            return self._failure(str(exc), elapsed())
+            return self._failure(str(exc))
 
         normalized = self.normalize_arguments(name, arguments, budget_chars)
         backend = self._workspace_dispatcher if name in WORKSPACE_TOOL_NAMES else self.dispatcher
 
         if backend is None:
-            return self._failure(f"{name} is not enabled in this session.", elapsed())
+            return self._failure(f"{name} is not enabled in this session.")
 
         result_limit = self.config.tool_result_max_chars
 
         if budget_chars is not None:
             result_limit = max(MIN_TOOL_READ_CHARS, min(result_limit, budget_chars))
 
-        # The dispatchers turn ordinary failures into {"error": ...}. Only a bug reaches the handler.
+        if name in {"workspace_list", "workspace_read"}:
+            normalized["max_chars"] = result_limit
+        elif name == "workspace_search":
+            # Matches only point at a place, so they get less room than the text itself.
+            normalized["max_chars"] = max(MIN_TOOL_READ_CHARS, result_limit * 2 // 5)
+
+        # Ordinary failures come back as {"error": ...}. This covers the unexpected ones.
         try:
             payload = backend.call(name, normalized)
-        except Exception as exc:  # noqa: BLE001
-            return self._failure("The tool failed unexpectedly.", elapsed(), detail=f"{type(exc).__name__}: {exc}")
+        except Exception as exc:
+            return self._failure("The tool failed unexpectedly.", detail=f"{type(exc).__name__}: {exc}")
 
         if not isinstance(payload, dict):
-            return self._failure("The tool returned an unexpected payload.", elapsed(), detail=repr(payload)[:400])
+            return self._failure("The tool returned an unexpected payload.", detail=repr(payload)[:400])
 
         try:
             content = dumps(payload, ensure_ascii=False)
         except (TypeError, ValueError) as exc:
-            return self._failure("The tool returned a result that cannot be sent to the model.", elapsed(), detail=str(exc))
+            return self._failure("The tool returned a result that cannot be sent to the model.", detail=str(exc))
 
         error = payload.get("error")
 
         if isinstance(error, str) and error:
-            return self._failure(error, elapsed(), raw=content)
+            return self._failure(error, raw=content)
 
         if len(content) > result_limit:
             truncated = self._truncate_payload(payload, result_limit)
 
-            # A payload with no free-text field (a long listing) cannot be trimmed.
+            # Not even one result fits, or there is nothing to trim.
             if truncated is None:
-                hint = "Narrow the request: a smaller max_chars, a more specific query, or a single subdirectory."
-                return self._failure("The result was too large to hand to the model.", elapsed(), raw=dumps({"error": "Result too large to include.", "hint": hint}))
+                hint = "Narrow the request: a lower limit or a more specific query."
+                return self._failure("The result was too large to hand to the model.", raw=dumps({"error": "Result too large to include.", "hint": hint}))
 
-            content = truncated
+            payload = truncated
+            content = dumps(payload, ensure_ascii=False)
 
-        return ToolOutcome(ok=True, content=content, presentation=self._describe_result(name, payload), duration_ms=elapsed())
+        return ToolOutcome(ok=True, content=content, presentation=self._describe_result(name, payload), duration_ms=(perf_counter() - started) * 1000.0)
 
-    def _truncate_payload(self, payload: dict[str, Any], limit: int) -> str | None:
-        """Trim the free-text field to fit ``limit``, keeping valid JSON. ``None`` if impossible."""
+    def _truncate_payload(self, payload: dict[str, Any], limit: int) -> dict[str, Any] | None:
+        """Drop the last results or trim the free-text field so the payload fits ``limit`` as JSON. ``None`` if impossible."""
+        results = payload.get("results")
+
+        if isinstance(results, list):
+            # Results come ranked, so the last ones go first.
+            while results and len(dumps({**payload, "truncated": True}, ensure_ascii=False)) > limit:
+                results.pop()
+
+            return {**payload, "truncated": True} if results else None
+
         content = payload.get("content")
 
         if not isinstance(content, str):
             return None
 
         trimmed = {**payload, "truncated": True, "content": "", "content_chars": 0}
-        keep = limit - len(dumps(trimmed, ensure_ascii=False)) - 16
+        keep = min(len(content), limit - len(dumps(trimmed, ensure_ascii=False)) - 16)
 
-        # JSON escaping can inflate the slice, so converge over a few passes.
-        for _ in range(4):
-            if keep <= 0:
-                break
+        # JSON escaping can inflate the slice, so shrink until it fits.
+        while keep > 0:
+            kept = content[:keep]
 
-            trimmed["content"] = content[:keep]
-            trimmed["content_chars"] = keep
-            encoded = dumps(trimmed, ensure_ascii=False)
+            if "end_line" in payload:
+                # Whole lines, so the model can go on from the next one.
+                kept = kept[: kept.rfind("\n") + 1] or kept
+                trimmed["end_line"] = payload["start_line"] + len(kept.splitlines()) - 1
 
-            if len(encoded) <= limit:
-                return encoded
+                if not kept.endswith("\n"):
+                    trimmed["hint"] = "This line is too long to show whole, so its end is missing."
 
-            keep -= (len(encoded) - limit) + 16
+            trimmed["content"] = kept
+            trimmed["content_chars"] = len(kept)
+            excess = len(dumps(trimmed, ensure_ascii=False)) - limit
+
+            if excess <= 0:
+                return trimmed
+
+            keep = max(len(kept) - excess, len(kept) // 2)
 
         return None
 
     @staticmethod
-    def _failure(message: str, duration_ms: float, *, detail: str | None = None, raw: str | None = None) -> ToolOutcome:
+    def _failure(message: str, *, detail: str | None = None, raw: str | None = None) -> ToolOutcome:
         content = raw or dumps({"error": message}, ensure_ascii=False)
-        return ToolOutcome(ok=False, content=content, presentation=ToolPresentation(message), duration_ms=duration_ms, error=message, detail=detail)
+        return ToolOutcome(ok=False, content=content, presentation=ToolPresentation(message), error=message, detail=detail)
 
 
 
 
 
-def unauthorized_tool_result(name: str, available: tuple[str, ...] | None = None) -> str:
-    """Tool message for a call Manhattan will not make.
-
-    ``available`` lists only what this session offers, so the model is not
-    invited to retry a tool that is switched off.
-    """
+def unauthorized_tool_result(name: str, available: tuple[str, ...]) -> str:
+    """Tool message for a call Manhattan will not make. ``available`` lists what this session offers."""
     return dumps(
-        {"error": f"Tool {name!r} does not exist and will never be available.", "authorized_tools": sorted(available or AUTHORIZED_TOOLS)}, ensure_ascii=False
+        {"error": f"Tool {name!r} does not exist and will never be available.", "authorized_tools": sorted(available)}, ensure_ascii=False
     )

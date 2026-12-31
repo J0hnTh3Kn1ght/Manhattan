@@ -3,37 +3,34 @@
 Writes are confined to ``projects/<project>/``, refuse symlinks, ``.git``,
 secrets and binaries, go through an :class:`ApprovalPolicy`, and keep the
 previous version. Nothing here executes anything.
-
-``.git`` is excluded because its hooks run on later, unrelated commands that
-no one reviews. Other code the operator may run is covered by the diff.
 """
 
 from __future__ import annotations
 
 from collections import deque
+from json import dumps
 from os import fchmod, fdopen, fsync, replace, umask
 from stat import S_IMODE
 from tempfile import mkstemp
-from time import strftime, time_ns
+from time import monotonic, strftime, time_ns
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator
 
 from pathguard import resolve_within, validate_relative_path, validate_segment_name
 
-from .approval import ApprovalPolicy, DenyAll, WriteRequest
+from .approval import ApprovalPolicy, WriteRequest
 from .config import (
     BACKUP_DIR,
     FORBIDDEN_DIRS,
     FORBIDDEN_NAMES,
     FORBIDDEN_SUFFIXES,
     MAX_EDITS_PER_CALL,
-    MAX_LIST_ENTRIES,
     MAX_READ_BYTES,
-    MAX_SEARCH_FILES,
+    MAX_SCAN_FILES,
     MAX_SEARCH_LINE_CHARS,
-    MAX_SEARCH_PAYLOAD_CHARS,
     MAX_SEARCH_RESULTS,
+    MAX_SEARCH_SECONDS,
     MAX_WRITE_BYTES,
     MAX_WRITES_PER_TURN,
     MIN_SEARCH_CHARS,
@@ -78,7 +75,8 @@ def _is_permitted(relative: Path) -> bool:
     except WorkspaceRefused:
         return False
 
-    return True
+    # Reading and writing refuse any other name.
+    return str(relative).isprintable()
 
 
 
@@ -116,27 +114,8 @@ def _clip_line(line: str) -> str:
 
 
 
-def _entry_chars(entry: dict[str, Any]) -> int:
-    """What one match costs in the serialized result.
-
-    The 48 covers the key names, quoting and separators, which outweigh a
-    short path.
-    """
-    return sum(len(str(value)) for value in entry.values()) + 48
-
-
-
-def _search_is_full(matches: list[dict[str, Any]], payload_chars: int) -> bool:
-    return len(matches) >= MAX_SEARCH_RESULTS or payload_chars >= MAX_SEARCH_PAYLOAD_CHARS
-
-
-
 def _apply_edits(original: str, edits: Any) -> str:
-    """Apply anchor edits in order, each replacing one unique snippet.
-
-    Validated against ``original`` before anything is proposed, so a malformed
-    or non-matching edit fails as a tool error and never reaches approval.
-    """
+    """Apply anchor edits in order, each replacing one unique snippet."""
     if not isinstance(edits, (list, tuple)) or not edits:
         raise WorkspaceRefused("Provide a non-empty list of edits, each with old_text and new_text.")
 
@@ -175,23 +154,14 @@ def _apply_edits(original: str, edits: Any) -> str:
 
 
 class Workspace:
-    def __init__(self, root: Path | None = None, approval: ApprovalPolicy | None = None) -> None:
-        self.root = (root or WORKSPACE_DIR).resolve()
-        # Default deny: a front-end without a policy gets no writes.
-        self.approval: ApprovalPolicy = approval or DenyAll()
+    def __init__(self, approval: ApprovalPolicy) -> None:
+        self.root = WORKSPACE_DIR.resolve()
+        self.approval = approval
         # ``project/path`` of every file saved this turn, in order.
         self.turn_writes: list[str] = []
 
-    # ------------------------------------------------------------------
-    # Turn accounting
-    # ------------------------------------------------------------------
-
     def begin_turn(self) -> None:
         self.turn_writes = []
-
-    # ------------------------------------------------------------------
-    # Projects
-    # ------------------------------------------------------------------
 
     def projects(self) -> tuple[str, ...]:
         if not self.root.is_dir():
@@ -200,7 +170,6 @@ class Workspace:
         found = []
 
         for entry in sorted(self.root.iterdir()):
-            # _validate_project refuses dot names, which covers .git and friends.
             if not entry.is_dir() or entry.is_symlink() or entry.name in FORBIDDEN_DIRS:
                 continue
 
@@ -231,20 +200,11 @@ class Workspace:
 
         return candidate
 
-    # ------------------------------------------------------------------
-    # Listing
-    # ------------------------------------------------------------------
-
-    def _walk_files(self, root: Path) -> Iterator[tuple[Path, Path, bool]]:
+    def _walk_files(self, root: Path, folder: Path = Path()) -> Iterator[tuple[Path, Path, bool]]:
         """Every file under ``root``, as ``(path, path relative to root, may the agent touch it)``.
 
-        Breadth first, so a caller that stops early loses the deepest files
-        rather than whole top-level folders. Listing and searching share it, so
-        neither reaches a file the other cannot.
-
-        Refused files are yielded too, marked false: filtered out here they are
-        invisible to a caller bounding its work, and a directory of images gets
-        walked to the end for free.
+        Breadth first, so a caller that stops early misses only the deepest files.
+        ``folder`` skips the directories that do not lead to it.
         """
         pending = deque([root])
 
@@ -252,6 +212,9 @@ class Workspace:
             directory = pending.popleft()
 
             try:
+                if (directory / "CACHEDIR.TAG").is_file() and directory != root:
+                    continue
+
                 children = sorted(directory.iterdir())
             except OSError:
                 continue
@@ -260,25 +223,33 @@ class Workspace:
                 if child.is_symlink():
                     continue
 
+                relative = child.relative_to(root)
+
                 if child.is_dir():
-                    # Build caches such as cargo's target/ tag themselves; their files would crowd out the sources.
-                    if child.name in FORBIDDEN_DIRS or child.name.startswith(".") or (child / "CACHEDIR.TAG").is_file():
+                    if child.name in FORBIDDEN_DIRS or child.name.startswith("."):
                         continue
 
-                    pending.append(child)
-                    continue
+                    if relative.is_relative_to(folder) or folder.is_relative_to(relative):
+                        pending.append(child)
 
-                relative = child.relative_to(root)
+                    continue
 
                 yield child, relative, _is_permitted(relative)
 
-    def list_files(self, project: str) -> list[dict[str, Any]]:
+    def list_files(self, project: str, path: Any = None, max_chars: int | None = None) -> dict[str, Any]:
+        """Every file under ``path``, or one folder level of it when the whole does not fit in ``max_chars``."""
         root = self._project_root(project)
-        entries: list[dict[str, Any]] = []
 
-        for child, relative, permitted in self._walk_files(root):
-            # A file the agent may never touch is not even listed.
-            if not permitted:
+        folder = "" if path in (None, "", ".", "./", "/") else str(validate_relative_path(path))
+        files: list[dict[str, Any]] = []
+        truncated = False
+
+        for scanned, (child, relative, permitted) in enumerate(self._walk_files(root, Path(folder))):
+            if scanned >= MAX_SCAN_FILES:
+                truncated = True
+                break
+
+            if not permitted or not relative.is_relative_to(folder):
                 continue
 
             try:
@@ -286,24 +257,51 @@ class Workspace:
             except OSError:
                 continue
 
-            entries.append({"path": relative.as_posix(), "bytes": size})
+            files.append({"path": relative.as_posix(), "bytes": size})
 
-            if len(entries) >= MAX_LIST_ENTRIES:
-                break
+        if folder and not files:
+            raise WorkspaceRefused(f"No files to list in {project}/{folder}.")
 
-        entries.sort(key=lambda item: item["path"])
-        return entries
+        files.sort(key=lambda item: item["path"])
+        result: dict[str, Any] = {"project": project, "files": files}
 
-    # ------------------------------------------------------------------
-    # Searching
-    # ------------------------------------------------------------------
+        if truncated:
+            result["truncated"] = True
 
-    def search(self, query: Any, project: Any = None, case_sensitive: bool = False) -> dict[str, Any]:
-        """Find a literal string in project text, reaching exactly what reading reaches.
+        if max_chars is None or len(dumps(result, ensure_ascii=False)) <= max_chars:
+            return result
 
-        Literal, never a pattern: a model-supplied regular expression could
-        backtrack for seconds inside the agent process.
-        """
+        depth = len(Path(folder).parts)
+        folders: dict[str, int] = {}
+        here: list[dict[str, Any]] = []
+
+        for entry in files:
+            parts = entry["path"].split("/")
+
+            if len(parts) > depth + 1:
+                name = "/".join(parts[: depth + 1]) + "/"
+                folders[name] = folders.get(name, 0) + 1
+            else:
+                here.append(entry)
+
+        rows = [{"path": name, "files": count} for name, count in folders.items()] + here
+        result = {
+            "project": project,
+            "files": rows,
+            "total_files": len(files),
+            "truncated": True,
+            "hint": "Too many files to show at once. A path ending in / is a folder: list it by passing it as path.",
+        }
+
+        # One folder can still hold too many files on its own.
+        while rows and len(dumps(result, ensure_ascii=False)) > max_chars:
+            del rows[-max(1, len(rows) // 20) :]
+            result["not_shown"] = len(folders) + len(here) - len(rows)
+
+        return result
+
+    def search(self, query: Any, project: Any = None, case_sensitive: bool = False, max_chars: int | None = None) -> dict[str, Any]:
+        """Find a literal string in project text, never a pattern."""
         if not isinstance(query, str):
             raise WorkspaceRefused("query must be a string.")
 
@@ -311,6 +309,9 @@ class Workspace:
 
         if len(needle) < MIN_SEARCH_CHARS:
             raise WorkspaceRefused(f"Give at least {MIN_SEARCH_CHARS} characters to search for.")
+
+        if len(needle.splitlines()) > 1:
+            raise WorkspaceRefused("Search compares one line at a time. Give a single line of the text.")
 
         if project in (None, ""):
             roots = [self._project_root(name) for name in self.projects()]
@@ -321,18 +322,22 @@ class Workspace:
         comparable = normalize(needle)
         matches: list[dict[str, Any]] = []
         scanned = 0
+        too_large = 0
         truncated = False
-
-        payload_chars = 0
+        unfinished = False
+        deadline = monotonic() + MAX_SEARCH_SECONDS
+        # The 200 covers the fields around the matches.
+        room = float("inf") if max_chars is None else max_chars - len(dumps(needle, ensure_ascii=False)) - 200
 
         for root in roots:
             for path, relative, permitted in self._walk_files(root):
-                if scanned >= MAX_SEARCH_FILES or _search_is_full(matches, payload_chars):
-                    # Another file with the budget spent is the proof that something went unsearched.
-                    truncated = True
+                if scanned >= MAX_SCAN_FILES or monotonic() > deadline:
+                    truncated = unfinished = True
+
+                if truncated:
                     break
 
-                # Counted before the read, and whether or not the agent may touch the file: openable files alone never bound a tree of images.
+                # Counted whether or not the agent may touch the file.
                 scanned += 1
 
                 if not permitted:
@@ -340,13 +345,14 @@ class Workspace:
 
                 try:
                     if path.stat().st_size > MAX_READ_BYTES:
+                        too_large += 1
                         continue
 
                     text = path.read_text(encoding="utf-8")
                 except (OSError, UnicodeDecodeError):
                     continue
 
-                # One scan of the whole file before paying for a line-by-line pass.
+                # A check of the whole file is cheaper than one per line.
                 if comparable not in normalize(text):
                     continue
 
@@ -354,23 +360,32 @@ class Workspace:
                     if comparable not in normalize(line):
                         continue
 
-                    # Before appending, not after: a last match landing exactly on the ceiling left nothing behind.
-                    if _search_is_full(matches, payload_chars):
+                    entry = {"project": root.name, "path": relative.as_posix(), "line": number, "text": _clip_line(line)}
+                    room -= len(dumps(entry, ensure_ascii=False)) + 2
+
+                    if len(matches) >= MAX_SEARCH_RESULTS or room < 0:
                         truncated = True
                         break
 
-                    entry = {"project": root.name, "path": relative.as_posix(), "line": number, "text": _clip_line(line)}
-                    payload_chars += _entry_chars(entry)
                     matches.append(entry)
 
             if truncated:
                 break
 
-        return {"query": needle, "matches": matches, "files_scanned": scanned, "truncated": truncated}
+        result = {"query": needle, "matches": matches, "files_scanned": scanned, "truncated": truncated}
 
-    # ------------------------------------------------------------------
-    # Reading
-    # ------------------------------------------------------------------
+        if too_large:
+            result["files_too_large"] = too_large
+
+        if unfinished:
+            result["hint"] = "Not every file was searched, so the text may be in one that was not."
+        elif not matches:
+            result["hint"] = (
+                "No file searched contains this text. Instead of trying synonyms, list the folders and open the file whose name fits. "
+                "The code may be in another language, usually English."
+            )
+
+        return result
 
     def read(self, project: str, path: str) -> str:
         """Read a project file under the same name rules as writing."""
@@ -388,10 +403,6 @@ class Workspace:
             raise WorkspaceRefused(f"Not a UTF-8 text file: {project}/{path}") from exc
         except OSError as exc:
             raise WorkspaceRefused(f"Unable to read {project}/{path}") from exc
-
-    # ------------------------------------------------------------------
-    # Writing
-    # ------------------------------------------------------------------
 
     def _locate(self, project: str, path: str, *, must_exist: bool) -> tuple[str, str, Path]:
         """Validate once and resolve to ``(project, relative path, real path)``."""
@@ -429,7 +440,7 @@ class Workspace:
             try:
                 previous = candidate.read_text(encoding="utf-8")
             except (UnicodeDecodeError, OSError):
-                # An unreadable existing file would make the diff a lie.
+                # Without the previous text there is no diff to approve.
                 raise WorkspaceRefused(f"{project}/{path} exists but is not readable UTF-8 text; refusing to overwrite it.") from None
 
         if content == previous:
@@ -450,16 +461,17 @@ class Workspace:
         if not decision.approved:
             raise WriteDenied(decision.reason or "Declined by the operator.")
 
-        # The approved diff no longer describes the write if the file changed meanwhile.
+        # The file must still be what the diff showed.
         try:
             current = candidate.read_text(encoding="utf-8") if candidate.is_file() else None
         except (UnicodeDecodeError, OSError):
-            current = ""  # unreadable now: certainly not what was approved
+            # Equal to no text, not even an empty file's.
+            current = object()
 
         if current != request.previous:
             raise WorkspaceRefused(f"{request.project}/{request.path} changed while the diff was under review; nothing was written. Read it again.")
 
-        backup = self._backup(request, candidate)
+        backup = self._backup(request)
         candidate.parent.mkdir(parents=True, exist_ok=True)
         self._atomic_write(candidate, content)
 
@@ -468,12 +480,7 @@ class Workspace:
         return WriteResult(project=request.project, path=request.path, created=request.is_new, bytes_written=request.byte_count, backup=backup)
 
     def edit(self, project: str, path: str, edits: Any) -> WriteResult:
-        """Apply targeted edits to an existing file, then write it like any other change.
-
-        Only an existing file is edited. A new file goes through :meth:`write`.
-        The edits are resolved to final content and handed to :meth:`write`, so
-        the diff, approval, race check and backup are exactly the same.
-        """
+        """Apply targeted edits to an existing file and send the result through :meth:`write`."""
         original = self.read(project, path)
         updated = _apply_edits(original, edits)
 
@@ -486,9 +493,8 @@ class Workspace:
     def _atomic_write(candidate: Path, content: str) -> None:
         """Write through a temporary file in the same directory.
 
-        The temporary name is random and opened O_EXCL|O_NOFOLLOW, so a planted
-        symlink cannot redirect it. mkstemp creates 0600, so the mode is set
-        explicitly: an existing file keeps its own, a new one gets the umask default.
+        mkstemp creates 0600, so the mode is set explicitly: an existing file keeps
+        its own, a new one gets the umask default.
         """
         try:
             mode = S_IMODE(candidate.stat().st_mode) & 0o777
@@ -510,7 +516,7 @@ class Workspace:
             temporary.unlink(missing_ok=True)
             raise
 
-    def _backup(self, request: WriteRequest, candidate: Path) -> Path | None:
+    def _backup(self, request: WriteRequest) -> Path | None:
         """Keep the previous version for undo, outside the project."""
         if request.previous is None:
             return None

@@ -5,7 +5,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-# Running from a checkout: the sibling knowledge package must be importable.
+# Makes the sibling packages importable from a checkout.
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 if str(_PROJECT_ROOT) not in sys.path:

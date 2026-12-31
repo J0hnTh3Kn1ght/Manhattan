@@ -23,13 +23,12 @@ WORKSPACE_TOOL_NAMES: frozenset[str] = frozenset({"workspace_list", "workspace_s
 # Adding a name here is a security decision. A session may offer fewer.
 AUTHORIZED_TOOLS: frozenset[str] = KNOWLEDGE_TOOL_NAMES | WORKSPACE_TOOL_NAMES
 
-# Kept explicit so a future registration of one of these fails loudly.
+# Refused by name, whatever a session offers.
 FORBIDDEN_TOOLS: frozenset[str] = frozenset(
     {"bash", "browser", "exec", "fetch", "filesystem", "git", "http_get", "http_post", "python", "shell", "ssh", "subprocess", "sudo", "write_file"}
 )
 
-# A name in both sets would be authorized or refused by check order.
-if AUTHORIZED_TOOLS & FORBIDDEN_TOOLS:  # pragma: no cover - structural
+if AUTHORIZED_TOOLS & FORBIDDEN_TOOLS:
     raise AssertionError(f"A tool cannot be both authorized and forbidden: {sorted(AUTHORIZED_TOOLS & FORBIDDEN_TOOLS)}")
 
 
@@ -66,11 +65,7 @@ def require_local_endpoint(url: str) -> str:
 
 
 def require_authorized_tool(name: str) -> str:
-    """Return ``name`` if it is an authorized tool.
-
-    Forbidden names raise their own message, so an attempt to reach outside the
-    boundary is an explicit, auditable failure.
-    """
+    """Return ``name`` if it is an authorized tool. Forbidden names raise their own message."""
     if not isinstance(name, str):
         raise SecurityViolation("Tool name must be a string.")
 

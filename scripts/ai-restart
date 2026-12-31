@@ -13,7 +13,7 @@ CONFIG="$ROOT/config/profiles.conf"
 
 usage() {
     printf 'Usage: ai-restart [standard|safe|performance]\n\n'
-    printf 'Stops the profile if running, then starts it again.\n'
+    printf 'Stops the running profile, then starts this one.\n'
     printf 'Without a profile, ACTIVE_PROFILE in config/profiles.conf is used.\n'
 }
 
@@ -43,7 +43,7 @@ case "$PROFILE" in
         ;;
 esac
 
-# Stop that one profile (a no-op when it is not running), then start it. set -e aborts the restart if the stop genuinely fails.
-"$ROOT/scripts/ai-stop" "$PROFILE"
+# Stop whichever profile is running, then start this one. set -e aborts if the stop fails.
+"$ROOT/scripts/ai-stop"
 mh_blank
 exec "$ROOT/scripts/ai-start" "$PROFILE"

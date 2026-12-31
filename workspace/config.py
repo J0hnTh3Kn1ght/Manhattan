@@ -20,8 +20,8 @@ FORBIDDEN_NAMES: frozenset[str] = frozenset(
 # Key material, and formats meant to be executed or loaded.
 FORBIDDEN_SUFFIXES: frozenset[str] = frozenset({".pem", ".key", ".p12", ".pfx", ".crt", ".so", ".dll", ".dylib", ".exe", ".bin", ".pyc"})
 
-# An allowlist of ordinary project text.
-# It is not an execution boundary: .sh, .py and Makefile are allowed, and the approval diff is what tells wanted code from unwanted code.
+# Ordinary project text.
+# Not an execution boundary: the approval diff is what tells wanted code from unwanted code.
 WRITABLE_EXTENSIONS: frozenset[str] = frozenset(
     {
         # code
@@ -43,32 +43,28 @@ WRITABLE_NAMES: frozenset[str] = frozenset(
 
 MAX_WRITE_BYTES = 256_000
 
-MAX_READ_BYTES = 512_000
+MAX_READ_BYTES = 2_000_000
 
 # Bounds a runaway loop and the number of approval prompts.
 MAX_WRITES_PER_TURN = 20
 
-# Edits applied by one workspace_edit call. Bounds a malformed request and keeps the resulting diff reviewable.
+# Edits in one workspace_edit call, so its diff stays reviewable.
 MAX_EDITS_PER_CALL = 32
 
-MAX_LIST_ENTRIES = 400
+# Files one listing or search looks at, readable or not.
+MAX_SCAN_FILES = 20_000
 
-# A one-character query matches almost every file and still costs a full scan.
+# Bounds a search on a slow disk.
+MAX_SEARCH_SECONDS = 10
+
+# A one-character query matches almost every file.
 MIN_SEARCH_CHARS = 2
 
-# Files one search looks at, readable or not, so a tree of binaries cannot be walked to the end for free.
-MAX_SEARCH_FILES = 600
+# Matching lines one search returns. The caller bounds their size.
+MAX_SEARCH_RESULTS = 200
 
-# Matching lines one search returns. Bounds what it adds to the context.
-MAX_SEARCH_RESULTS = 60
-
-# Characters of match data one search may return.
-# The count above does not bound size, and 60 clipped lines serialize past the model's tool-result cap.
-# A result with no free-text field is refused whole rather than trimmed.
-MAX_SEARCH_PAYLOAD_CHARS = 6_000
-
-# A matching line is clipped to this: a minified bundle is one very long line.
+# Characters kept of a matching line.
 MAX_SEARCH_LINE_CHARS = 200
 
-# Outside the project, so a planted symlink cannot redirect the copy and backups do not show up in the project's git status.
+# Outside the project, out of reach of its symlinks and of its git status.
 BACKUP_DIR = STATE_DIR / "workspace-backups"

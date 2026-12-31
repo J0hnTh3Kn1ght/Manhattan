@@ -11,7 +11,7 @@ from typing import Any, Union
 
 @dataclass(frozen=True)
 class TurnStarted:
-    prompt: str
+    """The prompt was accepted and the turn is running."""
 
 @dataclass(frozen=True)
 class AssistantStarted:
@@ -20,17 +20,20 @@ class AssistantStarted:
     round_index: int
 
 @dataclass(frozen=True)
-class AssistantThinking:
-    """The model is reasoning. Only the volume is carried, and reasoning text is never rendered."""
+class AssistantReading:
+    """The server is reading again a conversation it had already read."""
 
-    chars: int
+    percent: int
+
+@dataclass(frozen=True)
+class AssistantThinking:
+    """The model is reasoning. The text is never rendered."""
 
 @dataclass(frozen=True)
 class AssistantWriting:
     """The model is emitting a tool call's arguments, such as a file to write.
 
-    Only the running total of argument characters is carried, so a long
-    whole-file write shows progress instead of a frozen spinner.
+    Carries only the running total of argument characters.
     """
 
     chars: int
@@ -43,12 +46,9 @@ class AssistantToken:
 @dataclass(frozen=True)
 class AssistantFinished:
     text: str
-    finish_reason: str | None = None
-    round_index: int = 0
 
 @dataclass(frozen=True)
 class ToolStarted:
-    call_id: str
     name: str
     title: str
     details: tuple[str, ...] = ()
@@ -57,8 +57,6 @@ class ToolStarted:
 
 @dataclass(frozen=True)
 class ToolFinished:
-    call_id: str
-    name: str
     summary: str
     details: tuple[str, ...] = ()
     duration_ms: float = 0.0
@@ -70,10 +68,7 @@ class ToolFinished:
 class ToolFailed:
     """Reported to the model as a tool result too, so the turn can recover."""
 
-    call_id: str
-    name: str
     error: str
-    duration_ms: float = 0.0
     detail: str | None = None
 
 @dataclass(frozen=True)
@@ -88,11 +83,10 @@ class AgentError:
 
 @dataclass(frozen=True)
 class TurnCancelled:
-    partial_text: str = ""
+    """The operator interrupted the turn."""
 
 @dataclass(frozen=True)
 class TurnFinished:
-    text: str
     rounds: int
     tool_calls: int
     elapsed: float
@@ -106,6 +100,7 @@ class TurnFinished:
 AgentEvent = Union[
     TurnStarted,
     AssistantStarted,
+    AssistantReading,
     AssistantThinking,
     AssistantWriting,
     AssistantToken,

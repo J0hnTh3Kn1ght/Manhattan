@@ -31,7 +31,7 @@ Each step looks at what is already in place and skips it, so running it again is
 | 1  System packages | Compiler, CMake, OpenSSL, Python, pipx and the Vulkan SDK packages for your distribution |
 | 2  Python environment | A `.venv` with the dependencies declared in `pyproject.toml` |
 | 3  llama.cpp | Cloned at the pinned commit and built for Vulkan or CPU, depending on the GPU it finds |
-| 4  Model | GLM-4.7-Flash Q4_K from Hugging Face, verified against its SHA-256. An interrupted download resumes |
+| 4  Model | GLM-4.7-Flash Q4_K from Hugging Face, or Qwen3 8B when RAM plus VRAM is under 20 GB, verified against its SHA-256. An interrupted download resumes |
 | 5  Grimoire | The knowledge server, installed with pipx. Downloading the corpus is offered, not forced |
 | 6  Service and commands | The `manhattan-ai@.service` user unit, and the tools linked into `~/.local/bin` |
 | 7  Start | Starts the model server and waits until it reports ready |
@@ -76,7 +76,7 @@ manhattan-agent --status   # is the backend up, is knowledge reachable
 
 ## Server profiles
 
-A profile is one number: how much VRAM to leave alone. The server then fits as many model layers onto the GPU as the rest allows.
+A profile is one number: how much VRAM to leave alone. The server then fits as many model layers onto the GPU as the rest allows, and picks the context window from what is left. [`config/`](../config/#profilesconf) has the details.
 
 | Profile | VRAM kept free | Pick it when |
 | --- | --- | --- |
@@ -87,9 +87,10 @@ A profile is one number: how much VRAM to leave alone. The server then fits as m
 ```sh
 ai-start safe       # start on a specific profile
 ai-restart          # restart whatever is configured as active
+ai-restart safe     # switch to another profile
 ```
 
-Each profile is its own systemd instance, so `ai-stop safe` stops that one and leaves another alone. The targets live in [`config/profiles.conf`](../config/) if you want different numbers.
+All profiles share one port, so only one runs at a time and `ai-start` refuses to start a second. The targets live in [`config/profiles.conf`](../config/) if you want different numbers.
 
 ## Models
 
@@ -147,7 +148,7 @@ manhattan-setup restore backups/manhattan-backup-20261226-143000.tar.gz
 | `manhattan-setup` | Install, update, repair, manage models, back up and restore |
 | `ai-start [profile]` | Start llama-server as a systemd user service |
 | `ai-stop [profile]` | Stop it |
-| `ai-restart [profile]` | Stop that profile, then start it again |
+| `ai-restart [profile]` | Stop the running profile, then start this one |
 | `ai-logs [profile]` | Follow the server log. `-n LINES`, `--no-follow` |
 | `grimoire-start` | Start the knowledge server |
 | `grimoire-stop` | Stop the one it started, and report an instance it does not own instead of killing it |
@@ -162,10 +163,10 @@ manhattan-setup restore backups/manhattan-backup-20261226-143000.tar.gz
 | --- | --- |
 | Something is off and you are not sure what | `manhattan-setup doctor` |
 | The server will not start | `journalctl --user -u manhattan-ai@standard -f` |
-| Out of memory while the model loads | `ai-start safe`, or install a smaller model |
+| Out of memory while the model loads | `ai-start safe`, a lower `CTX_MIN` in [`config/profiles.conf`](../config/), or a smaller model |
 | No GPU detected | `vulkaninfo --summary`, then `manhattan-setup --rebuild` |
 | Loading takes minutes every time | Expected on a cold cache. `LOAD_MODE=auto` trades prompt speed for fast restarts |
-| The context meter fills up fast | `/clear`, or lower `agent.read_chars` |
+| The context meter fills up fast | `/clear`, or set a larger `CTX_SIZE` if your memory allows it |
 | Knowledge is unavailable | `grimoire-start`, then `knowledge-index` |
 | Search finds nothing you know is there | Nothing indexes automatically. Run `knowledge-index` |
 | `~/.local/bin` commands not found | Put `export PATH="$HOME/.local/bin:$PATH"` in your shell profile |

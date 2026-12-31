@@ -147,7 +147,7 @@ POSIX `sh`, English-only output. Read [`scripts/README.md`](../scripts/) for ins
 | `manhattan-server` | What the systemd unit executes. Not meant to be called by hand |
 | `ai-start` | Start llama-server as a systemd user service, with a live stage line while the model loads |
 | `ai-stop` | Stop one profile |
-| `ai-restart` | Stop then start, aborting if the stop genuinely failed |
+| `ai-restart` | Stop the running profile and start the chosen one, aborting if the stop genuinely failed |
 | `ai-logs` | Follow the journal for a profile |
 | `grimoire-start` | Start the knowledge server, detached, reading its address from the gateway's own config |
 | `grimoire-stop` | Stop the one it started. An instance started by hand is reported, not killed |

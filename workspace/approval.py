@@ -52,7 +52,7 @@ class WriteRequest:
     def summary(self) -> str:
         added = removed = 0
 
-        # Skip the ---/+++ header: a changed line may itself start with "--".
+        # Past the ---/+++ header.
         for line in self.diff(context=0)[2:]:
             if line.startswith("+"):
                 added += 1
@@ -89,27 +89,3 @@ class WriteDecision:
 
 class ApprovalPolicy(Protocol):
     def review(self, request: WriteRequest) -> WriteDecision: ...
-
-
-
-
-
-class DenyAll:
-    """Refuse every write. The core default, so no front-end can write by omission."""
-
-    def review(self, request: WriteRequest) -> WriteDecision:
-        return WriteDecision.deny("No approval policy is configured.")
-
-
-
-
-
-class AllowAll:
-    """Approve every write. For tests only."""
-
-    def __init__(self) -> None:
-        self.reviewed: list[WriteRequest] = []
-
-    def review(self, request: WriteRequest) -> WriteDecision:
-        self.reviewed.append(request)
-        return WriteDecision.allow()

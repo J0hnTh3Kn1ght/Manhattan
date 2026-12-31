@@ -56,7 +56,7 @@ else
     PYTHON="${PYTHON:-python3}"
 fi
 
-# -P keeps the working directory off sys.path, so a stray knowledge/ package there cannot change the address.
+# -P keeps the working directory off sys.path.
 resolved="$(
     PYTHONPATH="$ROOT" "$PYTHON" -P -c 'from knowledge.gateway.config import ALLOWED_HOST, ALLOWED_PORT
 print(ALLOWED_HOST)
@@ -116,9 +116,9 @@ has_http_client() {
 
 probe() {
     if command -v curl >/dev/null 2>&1; then
-        curl -fsS -m 2 "${ENDPOINT}/" >/dev/null 2>&1
+        curl --noproxy '*' -fsS -m 2 "${ENDPOINT}/" >/dev/null 2>&1
     else
-        wget -q -T 2 -O /dev/null "${ENDPOINT}/" >/dev/null 2>&1
+        wget --no-proxy -q -T 2 -O /dev/null "${ENDPOINT}/" >/dev/null 2>&1
     fi
 }
 

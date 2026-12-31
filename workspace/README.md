@@ -25,7 +25,7 @@ projects/
 
 A write goes through the same four steps every time. The path is resolved and checked, the policy says yes or no, you see the diff and answer, and only then does anything land. The previous version is copied to `~/.local/state/manhattan/workspace-backups` before the new one is written, so an approved mistake is still recoverable.
 
-Writing is not executing. The agent cannot run what it just wrote, cannot run anything else either, and widening the extension list does not change that. Worth saying plainly because it is the usual worry: `.sh`, `.py` and `Makefile` are all writable. The allowlist is not an execution boundary, because there is no execution to bound. The diff you read is what separates code you wanted from code you did not.
+Writing is not executing. The agent cannot run what it just wrote, cannot run anything else either, and widening the extension list does not change that. Worth saying plainly because it is the usual worry: `.sh`, `.py` and `Makefile` are all writable. The allowlist is not an execution boundary, because there is no execution to bound. The diff you read is what separates code you wanted from code you did not. Control and invisible characters are spelled out in it, like `\x1b` or `\u202e`, so nothing in a file can hide a line from you.
 
 ## The approval gate
 
@@ -63,16 +63,16 @@ There is also no delete. Not restricted, not gated. The tool does not exist.
 | --- | --- |
 | `agent.workspace_enabled` | The master switch. `false` makes the agent read-only and the five workspace tools disappear from the session |
 | `ui.diff_preview_lines` | How much diff you see before the question, 40 by default |
-| `agent.read_chars` | How much of a file the agent may pull into context at once |
+| `agent.tool_result_max_chars` | The most of a file the agent may pull into context at once, already kept within an eighth of the window. It reads the rest of a large file by asking for a range of lines |
 
-All three live in [`config/agent.toml`](../config/), and the last two are the only ones you can change from inside a session.
+All three live in [`config/agent.toml`](../config/), and `ui.diff_preview_lines` is the only one you can change from inside a session.
 
 ```toml
 [agent]
 workspace_enabled = false
 ```
 
-`agent.workspace_enabled` is deliberately awkward to change. `/config set` does not reach it, and `/config save` refuses to write it. Turning writing on or off means editing the file and starting a new session, which is the point. Handing a capability over should be something you did on purpose, not something a session left behind for you to find later.
+`agent.workspace_enabled` is deliberately awkward to change. `/config set` does not reach it, and `/config save` never saves it as on, though it does keep it off. Turning writing on or off means editing the file and starting a new session, which is the point. Handing a capability over should be something you did on purpose, not something a session left behind for you to find later.
 
 ## Changing what may be written
 
@@ -86,16 +86,17 @@ The policy is a handful of frozensets in [`config.py`](config.py). Edit them and
 | `FORBIDDEN_NAMES` | Files never touched |
 | `FORBIDDEN_SUFFIXES` | Key material and binaries |
 | `MAX_WRITE_BYTES` | Largest single write, 256 KB |
-| `MAX_READ_BYTES` | Largest file the agent will open, 512 KB |
+| `MAX_READ_BYTES` | Largest file the agent will open, 2 MB |
 | `MAX_WRITES_PER_TURN` | Approval prompts one turn may ask you for, 20 |
 | `MAX_EDITS_PER_CALL` | Edits a single `workspace_edit` may apply, 32 |
-| `MAX_LIST_ENTRIES` | Entries one listing returns, 400 |
-| `MAX_SEARCH_FILES` | Files one search will open, 600 |
-| `MAX_SEARCH_RESULTS` | Matches one search returns, 60 |
-| `MAX_SEARCH_PAYLOAD_CHARS` | Size of a search result, so it fits the model's tool-result budget |
+| `MAX_SCAN_FILES` | Files one listing or search looks at, 20,000 |
+| `MAX_SEARCH_SECONDS` | Time one search may take, 10 seconds |
+| `MAX_SEARCH_RESULTS` | Matches one search returns, 200 |
 | `BACKUP_DIR` | Where previous versions are kept |
 
-The search caps are there for a boring but real reason. A search across a large project can produce a result bigger than the model is allowed to receive, and an oversized result is a hard failure rather than a truncated one. So the search stops on whichever ceiling it reaches first, the match count or the payload size, and says it stopped early.
+The search caps are there for a boring but real reason. A search across a large project can produce a result bigger than the model is allowed to receive, and an oversized result is a hard failure rather than a truncated one. So the agent tells the search how much room it has, and the search stops on whichever limit it reaches first and says it stopped early. The time limit is there for slow disks. If it runs out, the agent is told that some files were never searched.
+
+A listing has the same limit and handles it differently. A project that fits comes back whole. A larger one comes back one folder level at a time, each folder with its file count, and the agent opens the ones it needs.
 
 ## Inside this package
 

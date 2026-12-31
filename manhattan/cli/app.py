@@ -7,12 +7,13 @@ from signal import SIGINT, signal
 import sys
 from subprocess import run
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
 
 from rich.console import Console
 
 from ..agent import Agent, ToolRegistry, LlamaServerClient
 from ..agent.conversation import messages_from_transcript
+from ..agent.events import TurnFinished
 from ..config import Config, ConfigError, apply_setting, load_config
 from ..security import SecurityViolation
 from workspace import Workspace
@@ -29,13 +30,13 @@ from .terminal import terminal_guard
 
 
 class ManhattanApp:
-    def __init__(self, config: Config, console: Console | None = None, config_path: Path | None = None, cli_overrides: dict[str, str] | None = None) -> None:
+    def __init__(self, config: Config, console: Console, config_path: Path | None, cli_overrides: dict[str, str]) -> None:
         self.config = config
-        # -> So /reset reloads the same file rather than the defaults.
+        # The file /reset reloads.
         self.config_path = config_path
-        # -> Reapplied after a reload so /reset keeps --debug and --no-color.
-        self.cli_overrides = dict(cli_overrides or {})
-        # -> /config set changes this session; /config save writes them over what the files say.
+        # Settings from the command line, which /reset keeps.
+        self.cli_overrides = cli_overrides
+        # Changes made with /config set, which /config save writes.
         self.session_settings: dict[str, str] = {}
         self.prompt_style = build_prompt_style(config.ui.prompt_style)
         self.hardware = HardwareMonitor(lambda: self.config.hardware_monitoring.interval)
@@ -52,12 +53,11 @@ class ManhattanApp:
         self._theme_reloaded = False
         self._interrupts_at_prompt = 0
         self._turn_interrupts = 0
+        # The prompt of a turn that did not finish, for /retry and the exit code of --prompt.
+        self.unfinished: str | None = None
 
     def _build_workspace(self) -> Workspace | None:
-        """The writable workspace, or None when writing is off.
-
-        None means the tools are never offered, rather than offered and refused.
-        """
+        """The writable workspace, or None when writing is off."""
         if not self.config.agent.workspace_enabled:
             return None
 
@@ -84,8 +84,6 @@ class ManhattanApp:
 
         return self._input
 
-    # status helpers
-
     def _context_hint(self) -> str:
         stats = self.agent.context_stats()
 
@@ -98,7 +96,7 @@ class ManhattanApp:
         """Summary of both knowledge sources for ``/status``. Never raises."""
         try:
             state = self.tools.knowledge_gateway.describe()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             return False, str(exc)
 
         local = state["local"]
@@ -119,7 +117,7 @@ class ManhattanApp:
         info = self.agent.server_info()
 
         if info.reachable:
-            subtitle = f"{info.model or self.config.model.display_name}"
+            subtitle = info.model or self.config.model.display_name
         else:
             subtitle = f"{self.config.model.display_name} · backend offline"
 
@@ -168,8 +166,9 @@ class ManhattanApp:
             return None
 
         self.agent.conversation.restore(messages_from_transcript(entries))
-        # A transcript saved mid-turn can end on a tool call with no result the server would reject.
+        # The server rejects a tool call with no result.
         self.agent.conversation.drop_dangling_tool_calls()
+        self.agent.read_tokens = self.agent.context_stats().used_tokens
         return len(self.agent.conversation.visible_messages())
 
     def on_config_changed(self) -> None:
@@ -185,7 +184,7 @@ class ManhattanApp:
             self.ui.error(f"Styles not reloaded: {exc}")
             return
 
-        # Replaces the theme pushed by an earlier reload. The one built at startup stays underneath.
+        # Only the theme built at startup stays underneath.
         if self._theme_reloaded:
             self.ui.console.pop_theme()
 
@@ -195,8 +194,6 @@ class ManhattanApp:
 
         if self._input is not None:
             self._input.session.style = style
-
-    # turn execution
 
     def _on_sigint(self, signum: int, frame: Any) -> None:
         self._turn_interrupts += 1
@@ -210,7 +207,7 @@ class ManhattanApp:
 
     def run_turn(self, text: str) -> None:
         self._turn_interrupts = 0
-        # signal.signal may legitimately return None, so None cannot mean "not installed".
+        # signal() may return None, so a flag tells whether the handler is installed.
         installed = False
 
         try:
@@ -220,16 +217,20 @@ class ManhattanApp:
             pass
 
         turn = self.agent.run_turn(text)
+        self.unfinished = text
 
         try:
             for event in turn:
                 self.ui.handle(event)
+
+                if isinstance(event, TurnFinished):
+                    self.unfinished = None
         except KeyboardInterrupt:
             self.agent.cancel()
             self.ui.abort()
             self.ui.notice("Interrupted.")
-        except Exception as exc:  # noqa: BLE001
-            # Last line of defence: a sentence instead of a traceback, and the session survives.
+        except Exception as exc:
+            # A sentence instead of a traceback, and the session goes on.
             self.agent.cancel()
             self.ui.abort()
             self.ui.error("The turn failed unexpectedly.", f"{type(exc).__name__}: {exc}")
@@ -246,8 +247,7 @@ class ManhattanApp:
                 except (ValueError, TypeError):
                     pass
 
-        # After every turn, not only at exit: a closed terminal or a dropped SSH session skips the shutdown save.
-        # A no-op when off.
+        # After every turn, so a closed terminal loses nothing.
         self.save_session()
 
     def run_command(self, line: str) -> bool:
@@ -264,15 +264,13 @@ class ManhattanApp:
             return bool(command.handler(context))
         except KeyboardInterrupt:
             self.ui.notice("Cancelled.")
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             self.ui.error(f"/{command.name} failed.", f"{type(exc).__name__}: {exc}")
 
             if self.config.debug:
                 self.ui.console.print_exception()
 
         return False
-
-    # main loop
 
     def run(self) -> int:
         self.show_banner()
@@ -330,8 +328,6 @@ class ManhattanApp:
         if record is not None:
             self.ui.dim(f"Session saved to {record.path}")
 
-    # one shot
-
     def run_once(self, prompt: str) -> int:
         with terminal_guard():
             try:
@@ -339,13 +335,13 @@ class ManhattanApp:
             finally:
                 self._shutdown()
 
-        return 0
+        return 1 if self.unfinished else 0
 
 
 
 
 
-def _parse_args(argv: Sequence[str] | None) -> Namespace:
+def _parse_args() -> Namespace:
     parser = ArgumentParser(prog="manhattan", description="Manhattan local terminal agent.")
     parser.add_argument("--config", metavar="PATH", help="Configuration file to load instead of the defaults.")
     parser.add_argument("--debug", action="store_true", help="Start with developer output enabled.")
@@ -353,12 +349,12 @@ def _parse_args(argv: Sequence[str] | None) -> Namespace:
     parser.add_argument("-p", "--prompt", metavar="TEXT", help="Run a single prompt non-interactively and exit.")
     parser.add_argument("--status", action="store_true", help="Print backend and knowledge status, then exit.")
 
-    return parser.parse_args(argv)
+    return parser.parse_args()
 
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    args = _parse_args(argv)
+def main() -> int:
+    args = _parse_args()
 
     config_path = Path(args.config).expanduser() if args.config else None
 
