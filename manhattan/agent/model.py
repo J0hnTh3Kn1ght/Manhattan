@@ -212,6 +212,8 @@ class LlamaServerClient:
             "stream_options": {"include_usage": True},
             # llama-server's own field: progress events while it reads the prompt.
             "return_progress": True,
+            # Hints would be added to the last user message, and everything after it read again.
+            "prompt_hints": False,
         }
 
         if tools:
@@ -286,14 +288,12 @@ class LlamaServerClient:
         """Best-effort backend probe. Never raises."""
         try:
             request = Request(self.config.props_url, method="GET", headers={"Accept": "application/json"})
-
-            # Loopback requests never go through a proxy.
+            
             with build_opener(ProxyHandler({})).open(request, timeout=self.config.connect_timeout) as response:
                 data = loads(response.read(1_000_000).decode("utf-8"))
-        # OSError covers URLError, HTTPError and timeouts.
+
         except (OSError, HTTPException) as exc:
             return ServerInfo(reachable=False, error=str(getattr(exc, "reason", exc)) or type(exc).__name__)
-        # Undecodable bytes and invalid JSON are both ValueErrors.
         except ValueError as exc:
             return ServerInfo(reachable=False, error=f"invalid /props response: {exc}")
 
